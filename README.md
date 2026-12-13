@@ -50,7 +50,7 @@ aligned = api.align(
 print(aligned.chunks, aligned.unaligned_words, aligned.alignment_error)
 ```
 
-`Client` and `ClientV2` expose the same audio methods. One client serializes requests and holds one model in GPU memory. Reuse the client for repeated requests. Switching the model reloads its engines. The full model IDs with the `CohereLabs/` prefix also work.
+`Client()` and `ClientV2()` take no constructor arguments and expose the same audio methods. Call transcription methods directly to receive a result object. Use `model_dump()` or `model_dump_json()` to serialize that result. One client serializes requests and holds one model in GPU memory. Reuse the client for repeated requests. Switching the model reloads its engines. The full model IDs with the `CohereLabs/` prefix also work.
 
 Files may be paths, encoded bytes, binary file objects or SDK file tuples. Audio is mixed to mono and resampled to 16 kHz. For batches, pass a shared language or a list with one language per file. Results are returned in input order. The official processor splits long recordings into chunks of up to 35 seconds and rejoins their text. `create_batch(batch_size=32)` sets the maximum decoder batch size to 32. The default is 16. Each beam counts as one slot, so beam search handles up to `batch_size // num_beams` chunks at once. The shared encoder continues to run up to 16 chunks at a time. Sizes above 16 build a separate decoder profile on first use and require more GPU memory.
 
@@ -79,7 +79,7 @@ The encoder uses a convolutional subsampler, FastConformer blocks and a projecti
 
 Pass `timestamp_resolution=10` for boundary refinement or `timestamp_resolution=80` for CTC-based timing. A timed response includes `chunks` with start and end times in seconds. For Chinese and Japanese, timing is per token. Use `align()` or `align_batch()` with reference transcripts for forced alignment. The SDK uses the same TensorRT encoder for all requests and runs a separate alignment engine only for timed requests. It builds that engine on first use. Existing caches build the shared encoder once because it exposes two additional hidden states.
 
-Streaming, URLs and unrelated Cohere endpoints are outside this SDK. Transport configuration is accepted for compatibility and has no effect on local inference. The raw single-file API wraps the local result in an in-memory HTTP response. Decoding is limited to 512 tokens per chunk including the prompt. SoundFile must support the input encoding and clips must be at least 20 ms long.
+Streaming, URLs and unrelated Cohere endpoints are outside this SDK. Decoding is limited to 512 tokens per chunk including the prompt. SoundFile must support the input encoding and clips must be at least 20 ms long.
 
 ## FLEURS results
 

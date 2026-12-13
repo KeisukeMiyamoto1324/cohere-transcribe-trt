@@ -13,17 +13,14 @@ from cohere.core.client_wrapper import SyncClientWrapper
 
 @pytest.mark.parametrize("client_type", [cohere.Client, cohere.ClientV2])
 def test_local_create(client_type: type[cohere.Client]) -> None:
-    client = client_type(api_key=None, client_name="local")
+    client = client_type()
     api = client.audio.transcriptions
     audio = BytesIO(b"audio")
     with patch.object(SyncClientWrapper, "transcribe", return_value=[AudioTranscriptionsCreateResponse(text="hello")]) as mock:
         response = api.create(model="m", file=audio, language="en", temperature=0, transcript_mode="clean", timestamp_resolution=80, num_beams=2)
-        mock.assert_called_once_with("m", "en", [audio], 0, "clean", 80, 2, None)
+        mock.assert_called_once_with(model="m", language="en", files=[audio], temperature=0, transcript_mode="clean", timestamp_resolution=80, num_beams=2, batch_size=None)
         assert isinstance(response, AudioTranscriptionsCreateResponse)
-        raw = api.with_raw_response.create(model="m", file=b"audio", language="en")
-        assert raw.data == response
-        assert raw.response.json() == response.model_dump() == {"text": "hello"}
-        raw.close()
+        assert response.model_dump() == {"text": "hello"}
 
 
 @pytest.mark.parametrize("client_type", [cohere.Client, cohere.ClientV2])
@@ -31,7 +28,9 @@ def test_create_batch(client_type: type[cohere.Client]) -> None:
     api = client_type().audio.transcriptions
     with patch.object(SyncClientWrapper, "transcribe", side_effect=[[AudioTranscriptionsCreateResponse(text=value) for value in row] for row in (["a", "b"], ["c"])]) as mock:
         batch = api.create_batch(model="m", language="auto", files=[b"one", b"two"], batch_size=32)
-        mock.assert_called_once_with("m", "auto", [b"one", b"two"], None, "verbatim", None, 1, 32)
+        mock.assert_called_once_with(
+            model="m", language="auto", files=[b"one", b"two"], temperature=None, transcript_mode="verbatim", timestamp_resolution=None, num_beams=1, batch_size=32
+        )
         assert [x.text for x in batch] == ["a", "b"]
         single = api.create(model="m", language="en", file=b"three")
         assert single.text == "c"
@@ -57,15 +56,15 @@ def test_stereo_resampling() -> None:
         np.testing.assert_allclose(wave, np.zeros(1600), atol=1e-6)
 
 
-def test_raw_alignment() -> None:
+def test_alignment_response() -> None:
     from cohere.audio.transcriptions.types.audio_transcriptions_create_response import WordTimestamp
 
     api = cohere.Client().audio.transcriptions
     aligned = AudioTranscriptionsCreateResponse(text="a", chunks=[WordTimestamp(text="a", timestamp=(0.0, 0.08))])
     with patch.object(SyncClientWrapper, "align", return_value=[aligned]) as mock:
-        response = api.with_raw_response.align(model="m", language=None, file=b"audio", text="a", timestamp_resolution=80)
-        mock.assert_called_once_with("m", None, [b"audio"], ["a"], 80)
-        assert response.response.json()["chunks"] == [{"text": "a", "timestamp": [0.0, 0.08]}]
+        response = api.align(model="m", language=None, file=b"audio", text="a", timestamp_resolution=80)
+        mock.assert_called_once_with(model="m", language=None, files=[b"audio"], texts=["a"], timestamp_resolution=80)
+        assert response.model_dump(mode="json")["chunks"] == [{"text": "a", "timestamp": [0.0, 0.08]}]
 
 
 def test_language_count_and_beam_temperature() -> None:

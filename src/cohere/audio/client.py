@@ -5,7 +5,6 @@ from __future__ import annotations
 import typing
 
 from ..core.client_wrapper import SyncClientWrapper
-from .raw_client import RawAudioClient
 
 if typing.TYPE_CHECKING:
     from .transcriptions.client import TranscriptionsClient
@@ -13,13 +12,8 @@ if typing.TYPE_CHECKING:
 
 class AudioClient:
     def __init__(self, *, client_wrapper: SyncClientWrapper) -> None:
-        self._raw_client = RawAudioClient(client_wrapper=client_wrapper)
         self._client_wrapper = client_wrapper
         self._transcriptions: TranscriptionsClient | None = None
-
-    @property
-    def with_raw_response(self) -> RawAudioClient:
-        return self._raw_client
 
     @property
     def transcriptions(self) -> TranscriptionsClient:

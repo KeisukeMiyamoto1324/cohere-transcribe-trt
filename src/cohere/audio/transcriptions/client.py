@@ -2,17 +2,12 @@ from collections.abc import Sequence
 
 from ... import core
 from ...core.client_wrapper import Language, SyncClientWrapper, TimestampResolution, TranscriptMode
-from .raw_client import RawTranscriptionsClient
 from .types import AudioTranscriptionsCreateResponse
 
 
 class TranscriptionsClient:
     def __init__(self, *, client_wrapper: SyncClientWrapper) -> None:
-        self._raw_client = RawTranscriptionsClient(client_wrapper=client_wrapper)
-
-    @property
-    def with_raw_response(self) -> RawTranscriptionsClient:
-        return self._raw_client
+        self._client_wrapper = client_wrapper
 
     def create(
         self,
@@ -25,10 +20,15 @@ class TranscriptionsClient:
         timestamp_resolution: TimestampResolution | None = None,
         num_beams: int = 1,
     ) -> AudioTranscriptionsCreateResponse:
-        response = self._raw_client.create(
-            model=model, file=file, language=language, temperature=temperature, transcript_mode=transcript_mode, timestamp_resolution=timestamp_resolution, num_beams=num_beams
-        )
-        return response.data
+        return self.create_batch(
+            model=model,
+            files=[file],
+            language=language,
+            temperature=temperature,
+            transcript_mode=transcript_mode,
+            timestamp_resolution=timestamp_resolution,
+            num_beams=num_beams,
+        )[0]
 
     def create_batch(
         self,
@@ -42,7 +42,7 @@ class TranscriptionsClient:
         num_beams: int = 1,
         batch_size: int | None = None,
     ) -> list[AudioTranscriptionsCreateResponse]:
-        return self._raw_client.create_batch(
+        return self._client_wrapper.transcribe(
             model=model,
             files=files,
             language=language,
@@ -62,8 +62,7 @@ class TranscriptionsClient:
         text: str,
         timestamp_resolution: TimestampResolution = 10,
     ) -> AudioTranscriptionsCreateResponse:
-        response = self._raw_client.align(model=model, file=file, language=language, text=text, timestamp_resolution=timestamp_resolution)
-        return response.data
+        return self.align_batch(model=model, files=[file], language=language, texts=[text], timestamp_resolution=timestamp_resolution)[0]
 
     def align_batch(
         self,
@@ -74,4 +73,4 @@ class TranscriptionsClient:
         texts: Sequence[str],
         timestamp_resolution: TimestampResolution = 10,
     ) -> list[AudioTranscriptionsCreateResponse]:
-        return self._raw_client.align_batch(model=model, files=files, language=language, texts=texts, timestamp_resolution=timestamp_resolution)
+        return self._client_wrapper.align(model=model, files=files, language=language, texts=texts, timestamp_resolution=timestamp_resolution)
