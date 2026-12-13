@@ -15,7 +15,13 @@ from .fleurs import SUBSETS, normalize, samples
 
 @torch.inference_mode()
 def evaluate(
-    model: str, backend: str, data: Path | None, results: Path, languages: list[str]
+    model: str,
+    backend: str,
+    data: Path | None,
+    results: Path,
+    languages: list[str],
+    batch_size: int = 16,
+    max_batch_size: int | None = None,
 ) -> None:
     path = snapshot(model)
     proc = processor(path)
@@ -31,18 +37,26 @@ def evaluate(
     else:
         from cohere.backend.runtime import Transcriber
 
-        engine = Transcriber(path)
+        engine = Transcriber(
+            path,
+            batch_size=batch_size,
+            max_batch_size=batch_size if max_batch_size is None else max_batch_size,
+        )
+    if batch_size != 16:
+        results /= f"batch-{batch_size}"
     results.mkdir(exist_ok=True, parents=True)
     for language in languages:
         items = samples(language, data)
         seconds = sum(len(wave) for wave, _ in items) / 16000
         elapsed = 0.0
+        max_chunks = 0
         edits = chars = 0
-        for i in range(0, len(items), 16):
-            waves, refs = zip(*items[i : i + 16])
+        for i in range(0, len(items), batch_size):
+            waves, refs = zip(*items[i : i + batch_size])
             inputs = proc.apply_transcription_request(
                 list(waves), language=language
             ).to("cuda", dtype=torch.float16)
+            max_chunks = max(max_chunks, len(inputs["input_features"]))
             if i == 0:
                 engine.generate(**inputs)
             torch.cuda.synchronize()
@@ -66,6 +80,7 @@ def evaluate(
             "edits": edits,
             "chars": chars,
             "time": elapsed,
+            "max_chunks": max_chunks,
         }
         print(model, backend, language, row, flush=True)
         (results / f"{model}-{backend}-{language}.json").write_text(json.dumps(row))
@@ -80,6 +95,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--languages", nargs="+", choices=SUBSETS, default=list(SUBSETS)
     )
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--max-batch-size", type=int)
     args = parser.parse_args()
+    if args.batch_size < 1:
+        parser.error("--batch-size must be positive")
     torch.set_num_threads(4)
     evaluate(**vars(args))

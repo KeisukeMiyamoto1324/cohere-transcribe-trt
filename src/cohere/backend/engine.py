@@ -31,7 +31,9 @@ def build(path: Path, kind: str, max_batch_size: int) -> trt.IHostMemory:
     return plan
 
 
-def cached_plan(path: Path, kind: str, max_batch_size: int = DEFAULT_BATCH_SIZE) -> Path:
+def cached_plan(
+    path: Path, kind: str, max_batch_size: int = DEFAULT_BATCH_SIZE
+) -> Path:
     gpu = torch.cuda.get_device_name().replace(" ", "_")
     directory = Path(
         os.environ.get(

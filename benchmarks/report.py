@@ -31,7 +31,8 @@ def comparison(results: Path, model: str, output: TextIO) -> None:
             for lang in SUBSETS
         }
         records["Overall"] = {
-            key: sum(row[key] for row in records.values()) for key in records["en"]
+            key: sum(row[key] for row in records.values())
+            for key in ("samples", "seconds", "edits", "chars", "time")
         }
         values[backend] = records
     for lang in [*SUBSETS, "Overall"]:

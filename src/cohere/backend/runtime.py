@@ -17,7 +17,14 @@ def rotary_tables(dim: int, theta: float, length: int) -> tuple[Tensor, Tensor]:
 
 
 class Transcriber:
-    def __init__(self, path: Path, *, graphs: bool = True, batch_size: int = DEFAULT_BATCH_SIZE, max_batch_size: int = DEFAULT_BATCH_SIZE) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        graphs: bool = True,
+        batch_size: int = DEFAULT_BATCH_SIZE,
+        max_batch_size: int = DEFAULT_BATCH_SIZE,
+    ) -> None:
         if not torch.cuda.is_available() or torch.version.cuda is None:
             raise RuntimeError("An NVIDIA CUDA device is required")
         if not 1 <= batch_size <= max_batch_size:
