@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cohere-transcribe-trt"
+version = "0.1.0"
+description = "Local CUDA transcription for Cohere Transcribe 2 and Nano using TensorRT"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "torch>=2.10,<3",
+    "tensorrt-cu13==10.16.1.11",
+    "transformers>=5.27.0,<5.28",
+    "huggingface-hub>=2.4,<3",
+    "safetensors>=0.5",
+    "pydantic>=2,<3",
+    "numpy>=2",
+    "soundfile>=0.13",
+    "scipy>=1.15",
+    "httpx>=0.27,<1",
+    "filelock>=3.18",
+    "jinja2>=3.1",
+    "python-dotenv>=1.1",
+]
+
+[project.optional-dependencies]
+dev = ["rapidfuzz>=3.10", "build", "pytest>=8", "ruff", "pyright"]
+benchmark = ["rapidfuzz>=3.10"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cohere"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/benchmarks/*.py", "/benchmarks/*.csv", "/examples", "/README.md", "/LICENSE", "/pyproject.toml"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+markers = ["cuda: integration with TensorRT and downloaded checkpoints"]
+
+[tool.pyright]
+useLibraryCodeForTypes = false
+include = ["src","tests","examples","benchmarks"]
+extraPaths = ["src"]
+venvPath = "."
+venv = "venv"
+pythonVersion = "3.11"

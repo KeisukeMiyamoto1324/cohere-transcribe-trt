@@ -1,0 +1,88 @@
+import json
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import tensorrt as trt
+import torch
+from filelock import FileLock
+from safetensors import safe_open
+
+from .decoder import decode
+from .encoder import encode
+from .network import Network
+
+LOGGER = trt.Logger(trt.Logger.WARNING)
+
+
+def build(path: Path, kind: str) -> trt.IHostMemory:
+    config = json.loads((path / "config.json").read_text())
+    builder = trt.Builder(LOGGER)
+    with safe_open(path / "model.safetensors", framework="pt", device="cpu") as weights:
+        graph = Network(builder, weights)
+        {"encoder": encode, "decoder": decode}[kind](graph, config)
+        settings = builder.create_builder_config()
+        settings.add_optimization_profile(graph.profile)
+        settings.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 2 << 30)
+        settings.builder_optimization_level = 3
+        plan = builder.build_serialized_network(graph.net, settings)
+    if plan is None:
+        raise RuntimeError(f"TensorRT failed to build {kind}")
+    return plan
+
+
+def cached_plan(path: Path, kind: str) -> Path:
+    gpu = torch.cuda.get_device_name().replace(" ", "_")
+    directory = Path(
+        os.environ.get(
+            "COHERE_TRT_CACHE", Path.home() / ".cache" / "cohere-transcribe-trt"
+        )
+    )
+    directory = directory / path.name / f"{gpu}-{trt.__version__}-v1"
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{kind}.plan"
+    with FileLock(str(target) + ".lock"):
+        if not target.exists():
+            plan = build(path, kind)
+            with NamedTemporaryFile(dir=directory, delete=False) as temp:
+                temp.write(memoryview(plan))
+            os.replace(temp.name, target)
+    return target
+
+
+class Engine:
+    def __init__(self, path: Path, kind: str) -> None:
+        plan = cached_plan(path, kind)
+        self.runtime = trt.Runtime(LOGGER)
+        self.engine = self.runtime.deserialize_cuda_engine(plan.read_bytes())
+        if self.engine is None:
+            raise RuntimeError(f"Invalid TensorRT plan: {plan}")
+        self.context = self.engine.create_execution_context()
+        if self.context is None:
+            raise RuntimeError(f"Cannot allocate TensorRT context: {plan}")
+        self.outputs = [
+            name
+            for name in self.engine
+            if self.engine.get_tensor_mode(name) == trt.TensorIOMode.OUTPUT
+        ]
+
+    def bind(self, inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        context = self.context
+        for name, t in inputs.items():
+            if not t.is_contiguous() or not t.is_cuda:
+                raise ValueError(f"{name} must be contiguous on CUDA")
+            if not context.set_input_shape(name, tuple(t.shape)):
+                raise ValueError(f"Unsupported {name} dimensions: {t.shape}")
+            context.set_tensor_address(name, t.data_ptr())
+        outputs = {}
+        for name in self.outputs:
+            dims = context.get_tensor_shape(name)
+            shape = tuple(dims[i] for i in range(len(dims)))
+            out = torch.empty(shape, device="cuda", dtype=torch.float16)
+            context.set_tensor_address(name, out.data_ptr())
+            outputs[name] = out
+        return outputs
+
+    def execute(self, stream: int) -> None:
+        if not self.context.execute_async_v3(stream):
+            raise RuntimeError("TensorRT execution failed")

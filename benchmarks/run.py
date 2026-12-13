@@ -1,0 +1,85 @@
+import argparse
+import json
+from pathlib import Path
+from time import perf_counter
+from typing import Any
+
+import torch
+from rapidfuzz.distance import Levenshtein
+from transformers import AutoModelForSpeechSeq2Seq
+
+from cohere.backend.models import REVISIONS, processor, snapshot
+
+from .fleurs import SUBSETS, normalize, samples
+
+
+@torch.inference_mode()
+def evaluate(
+    model: str, backend: str, data: Path | None, results: Path, languages: list[str]
+) -> None:
+    path = snapshot(model)
+    proc = processor(path)
+    engine: Any
+    if backend == "transformers":
+        engine = (
+            AutoModelForSpeechSeq2Seq.from_pretrained(
+                str(path), dtype=torch.float16, local_files_only=True
+            )
+            .eval()
+            .to("cuda")
+        )
+    else:
+        from cohere.backend.runtime import Transcriber
+
+        engine = Transcriber(path)
+    results.mkdir(exist_ok=True, parents=True)
+    for language in languages:
+        items = samples(language, data)
+        seconds = sum(len(wave) for wave, _ in items) / 16000
+        elapsed = 0.0
+        edits = chars = 0
+        for i in range(0, len(items), 16):
+            waves, refs = zip(*items[i : i + 16])
+            inputs = proc.apply_transcription_request(
+                list(waves), language=language
+            ).to("cuda", dtype=torch.float16)
+            if i == 0:
+                engine.generate(**inputs)
+            torch.cuda.synchronize()
+            start = perf_counter()
+            ids = engine.generate(**inputs)
+            torch.cuda.synchronize()
+            elapsed += perf_counter() - start
+            texts = proc.decode(
+                ids.cpu(),
+                skip_special_tokens=True,
+                audio_chunk_index=inputs["audio_chunk_index"],
+            )
+            for ref, text in zip(refs, texts, strict=True):
+                edits += Levenshtein.distance(ref, normalize(text))
+                chars += len(ref)
+            if i % 160 == 0:
+                print(language, i, elapsed, edits / chars, flush=True)
+        row = {
+            "samples": len(items),
+            "seconds": seconds,
+            "edits": edits,
+            "chars": chars,
+            "time": elapsed,
+        }
+        print(model, backend, language, row, flush=True)
+        (results / f"{model}-{backend}-{language}.json").write_text(json.dumps(row))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("model", choices=REVISIONS)
+    parser.add_argument("backend", choices=("transformers", "tensorrt"))
+    parser.add_argument("--data", type=Path)
+    parser.add_argument("--results", type=Path, default=Path("benchmarks/results"))
+    parser.add_argument(
+        "--languages", nargs="+", choices=SUBSETS, default=list(SUBSETS)
+    )
+    args = parser.parse_args()
+    torch.set_num_threads(4)
+    evaluate(**vars(args))
