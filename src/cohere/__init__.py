@@ -1,11 +1,9 @@
 from . import audio
 from .audio import AudioTranscriptionsCreateResponse
-from .client import Client
-from .client_v2 import ClientV2
+from .client import CohereTranscribeClient
 
 __all__ = [
     "AudioTranscriptionsCreateResponse",
-    "Client",
-    "ClientV2",
+    "CohereTranscribeClient",
     "audio",
 ]

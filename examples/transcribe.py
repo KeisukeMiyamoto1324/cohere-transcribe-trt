@@ -5,7 +5,7 @@
 # ---------------------------------------------------------
 import argparse
 
-from cohere import ClientV2
+from cohere import CohereTranscribeClient
 
 
 def main() -> None:
@@ -17,7 +17,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.batch_size is not None and args.batch_size < 1:
         parser.error("--batch-size must be a positive integer")
-    client = ClientV2()
+    client = CohereTranscribeClient()
     for response in client.audio.transcriptions.create_batch(model=args.model, language=args.language, files=args.audio, temperature=0, batch_size=args.batch_size):
         print(response.text)
 

@@ -11,9 +11,8 @@ from cohere.audio.transcriptions.types import AudioTranscriptionsCreateResponse
 from cohere.core.client_wrapper import SyncClientWrapper
 
 
-@pytest.mark.parametrize("client_type", [cohere.Client, cohere.ClientV2])
-def test_local_create(client_type: type[cohere.Client]) -> None:
-    client = client_type()
+def test_local_create() -> None:
+    client = cohere.CohereTranscribeClient()
     api = client.audio.transcriptions
     audio = BytesIO(b"audio")
     with patch.object(SyncClientWrapper, "transcribe", return_value=[AudioTranscriptionsCreateResponse(text="hello")]) as mock:
@@ -23,9 +22,8 @@ def test_local_create(client_type: type[cohere.Client]) -> None:
         assert response.model_dump() == {"text": "hello"}
 
 
-@pytest.mark.parametrize("client_type", [cohere.Client, cohere.ClientV2])
-def test_create_batch(client_type: type[cohere.Client]) -> None:
-    api = client_type().audio.transcriptions
+def test_create_batch() -> None:
+    api = cohere.CohereTranscribeClient().audio.transcriptions
     with patch.object(SyncClientWrapper, "transcribe", side_effect=[[AudioTranscriptionsCreateResponse(text=value) for value in row] for row in (["a", "b"], ["c"])]) as mock:
         batch = api.create_batch(model="m", language="auto", files=[b"one", b"two"], batch_size=32)
         mock.assert_called_once_with(
@@ -37,7 +35,7 @@ def test_create_batch(client_type: type[cohere.Client]) -> None:
 
 
 def test_invalid_requests() -> None:
-    api = cohere.Client().audio.transcriptions
+    api = cohere.CohereTranscribeClient().audio.transcriptions
     with pytest.raises(ValueError, match="Temperature"):
         api.create(model="m", language="en", file=b"", temperature=-0.2)
     with pytest.raises(ValueError, match="at least one"):
@@ -59,7 +57,7 @@ def test_stereo_resampling() -> None:
 def test_alignment_response() -> None:
     from cohere.audio.transcriptions.types.audio_transcriptions_create_response import WordTimestamp
 
-    api = cohere.Client().audio.transcriptions
+    api = cohere.CohereTranscribeClient().audio.transcriptions
     aligned = AudioTranscriptionsCreateResponse(text="a", chunks=[WordTimestamp(text="a", timestamp=(0.0, 0.08))])
     with patch.object(SyncClientWrapper, "align", return_value=[aligned]) as mock:
         response = api.align(model="m", language=None, file=b"audio", text="a", timestamp_resolution=80)
@@ -68,7 +66,7 @@ def test_alignment_response() -> None:
 
 
 def test_language_count_and_beam_temperature() -> None:
-    api = cohere.Client().audio.transcriptions
+    api = cohere.CohereTranscribeClient().audio.transcriptions
     with pytest.raises(ValueError, match="one language"):
         api.create_batch(model="m", files=[b"one", b"two"], language=["en"])
     with pytest.raises(ValueError, match="positive integer"):

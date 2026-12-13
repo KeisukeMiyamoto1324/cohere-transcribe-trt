@@ -5,7 +5,7 @@
 # ---------------------------------------------------------
 import argparse
 
-from cohere import ClientV2
+from cohere import CohereTranscribeClient
 
 
 def main() -> None:
@@ -14,7 +14,7 @@ def main() -> None:
     parser.add_argument("--languages", nargs=2, default=["en", "auto"])
     args = parser.parse_args()
 
-    api = ClientV2().audio.transcriptions
+    api = CohereTranscribeClient().audio.transcriptions
     results = api.create_batch(model="cohere-transcribe-2.0-nano", files=args.files, language=args.languages)
     for file, result in zip(args.files, results, strict=True):
         print(f"{file}\n{result.text}")

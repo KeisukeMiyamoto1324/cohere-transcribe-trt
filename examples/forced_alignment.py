@@ -5,7 +5,7 @@
 # ---------------------------------------------------------
 import argparse
 
-from cohere import ClientV2
+from cohere import CohereTranscribeClient
 
 
 def main() -> None:
@@ -15,7 +15,7 @@ def main() -> None:
     parser.add_argument("--language", default="auto")
     args = parser.parse_args()
 
-    api = ClientV2().audio.transcriptions
+    api = CohereTranscribeClient().audio.transcriptions
     result = api.align(model="cohere-transcribe-2.0-nano", file=args.audio, language=args.language, text=args.transcript)
     for chunk in result.chunks or ():
         start, end = chunk.timestamp

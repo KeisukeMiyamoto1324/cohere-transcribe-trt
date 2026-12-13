@@ -62,7 +62,7 @@ def test_transcription(model: str, monkeypatch: pytest.MonkeyPatch) -> None:
     del baseline
     gc.collect()
     torch.cuda.empty_cache()
-    client = cohere.ClientV2()
+    client = cohere.CohereTranscribeClient()
     api = client.audio.transcriptions
     batch = api.create_batch(model=model, language="en", files=audio, temperature=0)
     for response, reference in zip(batch, expected, strict=True):
@@ -93,7 +93,7 @@ def test_transcription(model: str, monkeypatch: pytest.MonkeyPatch) -> None:
     mtimes = [p.stat().st_mtime_ns for p in plans]
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     monkeypatch.setattr(socket.socket, "connect", prohibit_network)
-    single = cohere.Client().audio.transcriptions.create(model=model, language="en", file=audio[0])
+    single = cohere.CohereTranscribeClient().audio.transcriptions.create(model=model, language="en", file=audio[0])
     assert Levenshtein.normalized_distance(normalize(single.text), normalize(expected[0])) < 0.05
     assert [p.stat().st_mtime_ns for p in plans] == mtimes
 
@@ -119,7 +119,7 @@ def test_chunked_audio_and_large_batch() -> None:
     repeated = np.tile(wave, 1 + 35 * 16000 // len(wave))
     audio = BytesIO()
     sf.write(audio, repeated, 16000, format="WAV")
-    client = cohere.Client()
+    client = cohere.CohereTranscribeClient()
     api = client.audio.transcriptions
     with patch.object(Transcriber, "decode", autospec=True, side_effect=Transcriber.decode) as decode:
         results = api.create_batch(
