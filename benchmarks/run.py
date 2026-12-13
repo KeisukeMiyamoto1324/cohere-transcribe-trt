@@ -22,6 +22,7 @@ def evaluate(
     languages: list[str],
     batch_size: int = 16,
     max_batch_size: int | None = None,
+    encoder_batch_size: int | None = None,
 ) -> None:
     path = snapshot(model)
     proc = processor(path)
@@ -35,6 +36,7 @@ def evaluate(
             path,
             batch_size=batch_size,
             max_batch_size=batch_size if max_batch_size is None else max_batch_size,
+            encoder_batch_size=encoder_batch_size,
         )
     if batch_size != 16:
         results /= f"batch-{batch_size}"
@@ -44,6 +46,7 @@ def evaluate(
         seconds = sum(len(wave) for wave, _ in items) / 16000
         elapsed = 0.0
         max_chunks = 0
+        peak_used_bytes = 0
         edits = chars = 0
         for i in range(0, len(items), batch_size):
             waves, refs = zip(*items[i : i + batch_size])
@@ -56,6 +59,8 @@ def evaluate(
             ids = engine.generate(**inputs)
             torch.cuda.synchronize()
             elapsed += perf_counter() - start
+            free_bytes, total_bytes = torch.cuda.mem_get_info()
+            peak_used_bytes = max(peak_used_bytes, total_bytes - free_bytes)
             texts = proc.decode(
                 ids.cpu(),
                 skip_special_tokens=True,
@@ -73,6 +78,7 @@ def evaluate(
             "chars": chars,
             "time": elapsed,
             "max_chunks": max_chunks,
+            "peak_used_mib": round(peak_used_bytes / 2**20),
         }
         print(model, backend, language, row, flush=True)
         (results / f"{model}-{backend}-{language}.json").write_text(json.dumps(row))
@@ -87,6 +93,7 @@ if __name__ == "__main__":
     parser.add_argument("--languages", nargs="+", choices=SUBSETS, default=list(SUBSETS))
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--max-batch-size", type=int)
+    parser.add_argument("--encoder-batch-size", type=int)
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")

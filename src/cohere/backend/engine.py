@@ -23,7 +23,8 @@ def build(path: Path, kind: str, max_batch_size: int) -> trt.IHostMemory:
         {"encoder": encode, "decoder": decode}[kind](graph, config)
         settings = builder.create_builder_config()
         settings.add_optimization_profile(graph.profile)
-        settings.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 2 << 30)
+        workspace_gib = 2 if max_batch_size <= DEFAULT_BATCH_SIZE else 8
+        settings.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, workspace_gib << 30)
         settings.builder_optimization_level = 3
         plan = builder.build_serialized_network(graph.net, settings)
     if plan is None:

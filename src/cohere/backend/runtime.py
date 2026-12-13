@@ -24,12 +24,16 @@ class Transcriber:
         graphs: bool = True,
         batch_size: int = DEFAULT_BATCH_SIZE,
         max_batch_size: int = DEFAULT_BATCH_SIZE,
+        encoder_batch_size: int | None = None,
     ) -> None:
         if not torch.cuda.is_available() or torch.version.cuda is None:
             raise RuntimeError("An NVIDIA CUDA device is required")
         if not 1 <= batch_size <= max_batch_size:
             raise ValueError("Batch size must be within the engine profile")
         self.batch_size = batch_size
+        self.encoder_batch_size = max_batch_size if encoder_batch_size is None else encoder_batch_size
+        if self.encoder_batch_size < 1:
+            raise ValueError("Encoder batch size must be positive")
         config = json.loads((path / "config.json").read_text())
         generation = json.loads((path / "generation_config.json").read_text())
         self.limit = generation["max_length"]
@@ -42,7 +46,7 @@ class Transcriber:
         self.kv = dec["num_key_value_heads"]
         self.dim = dec["head_dim"]
         self.graphs = graphs
-        self.encoder = Engine(path, "encoder", max_batch_size)
+        self.encoder = Engine(path, "encoder", self.encoder_batch_size)
         self.decoder = Engine(path, "decoder", max_batch_size)
         self.stream = torch.cuda.Stream()
         self.frames = rotary_tables(
@@ -69,6 +73,14 @@ class Transcriber:
         self.encoder.execute(self.stream.cuda_stream)
         outputs["audio_bias"] = bias
         return outputs
+
+    def encode_batch(self, features: Tensor, mask: Tensor) -> dict[str, Tensor]:
+        if len(features) <= self.encoder_batch_size:
+            return self.encode(features, mask)
+        encoded = [
+            self.encode(features[rows], mask[rows]) for rows in (slice(index, index + self.encoder_batch_size) for index in range(0, len(features), self.encoder_batch_size))
+        ]
+        return {name: torch.cat([part[name] for part in encoded]) for name in encoded[0]}
 
     def decode(self, audio: dict[str, Tensor], prompt: Tensor, temperature: float) -> Tensor:
         batch, start = prompt.shape
@@ -141,7 +153,7 @@ class Transcriber:
         with torch.cuda.stream(self.stream):
             for index in range(0, len(input_features), self.batch_size):
                 rows = slice(index, index + self.batch_size)
-                audio = self.encode(input_features[rows], attention_mask[rows])
+                audio = self.encode_batch(input_features[rows], attention_mask[rows])
                 parts.append(self.decode(audio, decoder_input_ids[rows], temperature))
             width = max(part.shape[1] for part in parts)
             result = torch.cat([torch.nn.functional.pad(p, (0, width - p.shape[1]), value=self.pad) for p in parts])

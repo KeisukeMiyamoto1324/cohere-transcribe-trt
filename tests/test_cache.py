@@ -12,7 +12,13 @@ def test_cache_separates_checkpoints_and_devices(tmp_path: Path, monkeypatch: py
         patch("torch.cuda.get_device_name", return_value="GPU A") as device,
         patch(
             "cohere.backend.engine.build",
-            side_effect=[b"encoder", b"decoder", b"revision", b"device"],
+            side_effect=[
+                b"encoder",
+                b"decoder",
+                b"revision",
+                b"large-profile",
+                b"device",
+            ],
         ) as build,
     ):
         path = Path("revision-1")
@@ -21,6 +27,8 @@ def test_cache_separates_checkpoints_and_devices(tmp_path: Path, monkeypatch: py
         assert build.call_count == 1
         assert cached_plan(path, "decoder").read_bytes() == b"decoder"
         assert cached_plan(Path("revision-2"), "encoder").read_bytes() == b"revision"
+        assert cached_plan(path, "encoder", 128).read_bytes() == b"large-profile"
+        assert cached_plan(path, "encoder") == plan
         device.return_value = "GPU B"
         assert cached_plan(path, "encoder").read_bytes() == b"device"
         assert plan.read_bytes() == b"encoder"
