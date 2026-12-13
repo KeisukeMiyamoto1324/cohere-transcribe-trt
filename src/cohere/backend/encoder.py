@@ -4,6 +4,7 @@ import numpy as np
 import tensorrt as trt
 from tensorrt import ITensor as Tensor
 
+from .alignment import BOUNDARY_STATES, TIMESTAMP_STATES
 from .network import (
     FRAMES,
     HALF_FRAMES,
@@ -27,10 +28,9 @@ def convolution(g: Network, x: Tensor, key: str, stride: int, groups: int) -> Te
     return layer.get_output(0)
 
 
-def subsample(g: Network, c: dict[str, Any], mask: Tensor) -> Tensor:
+def subsample(g: Network, c: dict[str, Any], mask: Tensor, x: Tensor) -> Tensor:
     bins = c["num_mel_bins"]
     channels = c["subsampling_conv_channels"]
-    x = g.input("features", (g.batch, 1, MEL_FRAMES, bins))
     masks = [
         g.input("half_mask", (g.batch, 1, HALF_FRAMES, 1)),
         g.input("quarter_mask", (g.batch, 1, QUARTER_FRAMES, 1)),
@@ -82,7 +82,9 @@ def encode(g: Network, config: dict[str, Any]) -> None:
     bias = g.input("audio_bias", (g.batch, 1, 1, FRAMES))
     cos = g.input("cos", (1, 1, FRAMES, dim))
     sin = g.input("sin", (1, 1, FRAMES, dim))
-    x = subsample(g, c, mask)
+    features = g.input("features", (g.batch, 1, MEL_FRAMES, c["num_mel_bins"]))
+    align = config["alignment_head_config"]
+    x = subsample(g, c, mask, features)
     valid = g.reshape(g.permute(mask, 0, 2, 1, 3), 0, 0, 1)
     for i in range(c["num_hidden_layers"]):
         layer = f"encoder.layers.{i}."
@@ -100,6 +102,11 @@ def encode(g: Network, config: dict[str, Any]) -> None:
         x = g.add(x, conformer_conv(g, y, layer + "conv", valid, width))
         y = g.norm(x, layer + "norm_feed_forward2", eps)
         x = g.add(x, g.scale(g.mlp(y, layer + "feed_forward2", c["mlp_bias"]), factor))
+
+        if i == align["word_timestamp_layer"]:
+            g.output(g.net.add_identity(x).get_output(0), TIMESTAMP_STATES)
+        if i == align["word_boundary_layer"]:
+            g.output(g.net.add_identity(x).get_output(0), BOUNDARY_STATES)
 
     x = g.norm(x, "encoder.final_norm", eps)
     decoder = "transf_decoder._decoder."

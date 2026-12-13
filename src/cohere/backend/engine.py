@@ -8,6 +8,7 @@ import torch
 from filelock import FileLock
 from safetensors import safe_open
 
+from .alignment import alignment_heads
 from .decoder import decode
 from .encoder import encode
 from .network import DEFAULT_BATCH_SIZE, Network
@@ -20,7 +21,7 @@ def build(path: Path, kind: str, max_batch_size: int) -> trt.IHostMemory:
     builder = trt.Builder(LOGGER)
     with safe_open(path / "model.safetensors", framework="pt", device="cpu") as weights:
         graph = Network(builder, weights, max_batch_size)
-        {"encoder": encode, "decoder": decode}[kind](graph, config)
+        {"encoder": encode, "decoder": decode, "alignment": alignment_heads}[kind](graph, config)
         settings = builder.create_builder_config()
         settings.add_optimization_profile(graph.profile)
         workspace_gib = 2 if max_batch_size <= DEFAULT_BATCH_SIZE else 8
@@ -39,7 +40,8 @@ def cached_plan(path: Path, kind: str, max_batch_size: int = DEFAULT_BATCH_SIZE)
     if max_batch_size != DEFAULT_BATCH_SIZE:
         directory /= f"batch-{max_batch_size}"
     directory.mkdir(parents=True, exist_ok=True)
-    target = directory / f"{kind}.plan"
+    plan_name = "encoder-v2" if kind == "encoder" else kind
+    target = directory / f"{plan_name}.plan"
     with FileLock(str(target) + ".lock"):
         if not target.exists():
             plan = build(path, kind, max_batch_size)

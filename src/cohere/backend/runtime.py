@@ -4,6 +4,8 @@ from pathlib import Path
 import torch
 from torch import Tensor
 
+from .alignment import BOUNDARY_LOGITS, BOUNDARY_STATES, TIMESTAMP_LOGITS, TIMESTAMP_STATES
+from .beam import BeamSearch
 from .engine import Engine
 from .network import CACHE, DEFAULT_BATCH_SIZE, FRAMES
 
@@ -46,8 +48,12 @@ class Transcriber:
         self.kv = dec["num_key_value_heads"]
         self.dim = dec["head_dim"]
         self.graphs = graphs
+        self.path = path
         self.encoder = Engine(path, "encoder", self.encoder_batch_size)
-        self.decoder = Engine(path, "decoder", max_batch_size)
+        self.alignment: Engine | None = None
+        self.max_batch_size = max_batch_size
+        self.decoder_profile = max_batch_size
+        self.decoder: Engine | None = Engine(path, "decoder", max_batch_size)
         self.stream = torch.cuda.Stream()
         self.frames = rotary_tables(
             enc["hidden_size"] // enc["num_attention_heads"],
@@ -56,7 +62,7 @@ class Transcriber:
         )
         self.positions = rotary_tables(self.dim, dec["rope_parameters"]["rope_theta"], self.limit)
 
-    def encode(self, features: Tensor, mask: Tensor) -> dict[str, Tensor]:
+    def encode(self, features: Tensor, mask: Tensor, alignment: bool = False) -> dict[str, Tensor]:
         valid = mask[:, :: self.factor].bool()
         length = valid.shape[1]
         bias = torch.zeros_like(valid, dtype=torch.float16).masked_fill_(~valid, -torch.inf)[:, None, None, :]
@@ -71,21 +77,44 @@ class Transcriber:
         }
         outputs = self.encoder.bind(inputs)
         self.encoder.execute(self.stream.cuda_stream)
+        states = {name: outputs.pop(name) for name in (TIMESTAMP_STATES, BOUNDARY_STATES)}
+        if alignment:
+            outputs.update(self.align_frames(features, mask, states))
         outputs["audio_bias"] = bias
         return outputs
 
-    def encode_batch(self, features: Tensor, mask: Tensor) -> dict[str, Tensor]:
+    def align_frames(self, features: Tensor, mask: Tensor, states: dict[str, Tensor]) -> dict[str, Tensor]:
+        assert self.alignment is not None
+        padding = -features.shape[1] % self.factor
+        features = torch.nn.functional.pad(features, (0, 0, 0, padding))
+        mask = torch.nn.functional.pad(mask, (0, padding))
+        inputs = {
+            **states,
+            "features": features[:, None].contiguous(),
+            "mel_mask": mask[:, None, :, None].to(torch.float16).contiguous(),
+        }
+        outputs = self.alignment.bind(inputs)
+        self.alignment.execute(self.stream.cuda_stream)
+        return outputs
+
+    def encode_batch(self, features: Tensor, mask: Tensor, alignment: bool = False) -> dict[str, Tensor]:
         if len(features) <= self.encoder_batch_size:
-            return self.encode(features, mask)
+            return self.encode(features, mask, alignment)
         encoded = [
-            self.encode(features[rows], mask[rows]) for rows in (slice(index, index + self.encoder_batch_size) for index in range(0, len(features), self.encoder_batch_size))
+            self.encode(features[rows], mask[rows], alignment)
+            for rows in (slice(index, index + self.encoder_batch_size) for index in range(0, len(features), self.encoder_batch_size))
         ]
         return {name: torch.cat([part[name] for part in encoded]) for name in encoded[0]}
 
-    def decode(self, audio: dict[str, Tensor], prompt: Tensor, temperature: float) -> Tensor:
+    def decode(self, audio: dict[str, Tensor], prompt: Tensor, temperature: float, num_beams: int = 1) -> Tensor:
+        assert self.decoder is not None
+        if num_beams > 1:
+            prompt = prompt.repeat_interleave(num_beams, dim=0)
+            audio = {name: value.repeat_interleave(num_beams, dim=0) for name, value in audio.items()}
         batch, start = prompt.shape
         ids = torch.full((batch, self.limit), self.pad, device="cuda", dtype=torch.int32)
         ids[:, :start] = prompt
+        beam = BeamSearch(ids, num_beams, self.eos, start) if num_beams > 1 else None
         finished = torch.zeros(batch, device="cuda", dtype=torch.bool)
         tokens = torch.empty((batch, 1), device="cuda", dtype=torch.int32)
         cos = torch.empty((1, 1, 1, self.dim), device="cuda", dtype=torch.float16)
@@ -127,6 +156,13 @@ class Transcriber:
                 if pos + 1 < start:
                     continue
                 logits = outputs["logits"][:, 0]
+                if beam is not None:
+                    parents = beam.step(logits, ids, pos + 1)
+                    if (pos + 2) % 4 == 0 and beam.done(self.limit):
+                        return beam.result(ids, pos + 2)
+                    active_cache = cache[:, :, :, : pos + 1]
+                    active_cache.copy_(active_cache.index_select(1, parents))
+                    continue
                 if temperature:
                     token = torch.multinomial((logits.float() / temperature).softmax(-1), 1)[:, 0]
                 else:
@@ -136,7 +172,7 @@ class Transcriber:
                 if (pos + 2) % 4 == 0 and finished.all().item():
                     return ids[:, : pos + 2]
             offset = capacity
-        return ids
+        return ids if beam is None else beam.result(ids, self.limit)
 
     @torch.inference_mode()
     def generate(
@@ -146,17 +182,57 @@ class Transcriber:
         decoder_input_ids: Tensor,
         audio_chunk_index: list[tuple[int, int | None]],
         temperature: float = 0.0,
+        num_beams: int = 1,
     ) -> Tensor:
+        ids, _ = self.run(input_features, attention_mask, decoder_input_ids, temperature, num_beams)
+        assert ids is not None
+        return ids
+
+    @torch.inference_mode()
+    def run(
+        self,
+        input_features: Tensor,
+        attention_mask: Tensor,
+        prompt: Tensor | None,
+        temperature: float,
+        num_beams: int,
+        timestamp_resolution: int | None = None,
+        *,
+        batch_size: int | None = None,
+    ) -> tuple[Tensor | None, dict[str, Tensor]]:
+        size = self.batch_size if batch_size is None else batch_size
+        if not 1 <= num_beams <= size:
+            raise ValueError(f"num_beams must be between 1 and {size}")
+        if temperature and num_beams != 1:
+            raise ValueError("Beam search requires temperature=0")
+        profile = max(self.max_batch_size, size)
+        if prompt is not None and (self.decoder is None or self.decoder_profile != profile):
+            self.decoder = None
+            self.decoder = Engine(self.path, "decoder", profile)
+            self.decoder_profile = profile
+        if timestamp_resolution is not None and self.alignment is None:
+            self.alignment = Engine(self.path, "alignment", self.encoder_batch_size)
         caller = torch.cuda.current_stream()
         self.stream.wait_stream(caller)
         parts = []
+        timestamps: dict[str, list[Tensor]] = {}
+        batch = size // num_beams
         with torch.cuda.stream(self.stream):
-            for index in range(0, len(input_features), self.batch_size):
-                rows = slice(index, index + self.batch_size)
-                audio = self.encode_batch(input_features[rows], attention_mask[rows])
-                parts.append(self.decode(audio, decoder_input_ids[rows], temperature))
-            width = max(part.shape[1] for part in parts)
-            result = torch.cat([torch.nn.functional.pad(p, (0, width - p.shape[1]), value=self.pad) for p in parts])
+            for index in range(0, len(input_features), batch):
+                rows = slice(index, index + batch)
+                audio = self.encode_batch(input_features[rows], attention_mask[rows], timestamp_resolution is not None)
+                if timestamp_resolution is not None:
+                    timestamps.setdefault(TIMESTAMP_LOGITS, []).append(audio.pop(TIMESTAMP_LOGITS).cpu())
+                    boundary = audio.pop(BOUNDARY_LOGITS)
+                    if timestamp_resolution == 10:
+                        timestamps.setdefault(BOUNDARY_LOGITS, []).append(boundary[:, : input_features.shape[1]].cpu())
+                if prompt is not None:
+                    parts.append(self.decode(audio, prompt[rows], temperature, num_beams))
+            result = None
+            if parts:
+                width = max(part.shape[1] for part in parts)
+                result = torch.cat([torch.nn.functional.pad(p, (0, width - p.shape[1]), value=self.pad) for p in parts])
         caller.wait_stream(self.stream)
-        result.record_stream(caller)
-        return result
+        if result is not None:
+            result.record_stream(caller)
+        return result, {name: torch.cat(values) for name, values in timestamps.items()}

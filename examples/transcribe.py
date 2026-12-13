@@ -8,9 +8,12 @@ def main() -> None:
     parser.add_argument("audio", nargs="+")
     parser.add_argument("--model", default="cohere-transcribe-2.0-nano")
     parser.add_argument("--language", default="auto")
+    parser.add_argument("--batch-size", type=int, help="Maximum decoder batch size (default: 16)")
     args = parser.parse_args()
+    if args.batch_size is not None and args.batch_size < 1:
+        parser.error("--batch-size must be a positive integer")
     client = ClientV2()
-    for response in client.audio.transcriptions.create_batch(model=args.model, language=args.language, files=args.audio, temperature=0):
+    for response in client.audio.transcriptions.create_batch(model=args.model, language=args.language, files=args.audio, temperature=0, batch_size=args.batch_size):
         print(response.text)
 
 

@@ -2,6 +2,7 @@ import gc
 import socket
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -14,6 +15,7 @@ from benchmarks.fleurs import normalize
 from cohere.audio.input import read_audio
 from cohere.backend.engine import cached_plan
 from cohere.backend.models import REVISIONS, hub_token, processor, snapshot
+from cohere.backend.runtime import Transcriber
 
 pytestmark = [
     pytest.mark.cuda,
@@ -50,15 +52,41 @@ def test_transcription(model: str, monkeypatch: pytest.MonkeyPatch) -> None:
         skip_special_tokens=True,
         audio_chunk_index=inputs["audio_chunk_index"],
     )
+    beam_ids = baseline.generate(**inputs, num_beams=3)
+    beam_texts = proc.decode(beam_ids.cpu(), skip_special_tokens=True, audio_chunk_index=inputs["audio_chunk_index"])
+    timestamp_output = baseline.generate(**inputs, return_alignment_logits=True)
+    expected_timestamps = proc.align_word_timestamps(
+        expected, timestamp_output.alignment_logits, inputs["attention_mask"], language="en", audio_chunk_index=inputs["audio_chunk_index"]
+    )
+    del timestamp_output, beam_ids
     del baseline
     gc.collect()
     torch.cuda.empty_cache()
-    api = cohere.ClientV2().audio.transcriptions
+    client = cohere.ClientV2()
+    api = client.audio.transcriptions
     batch = api.create_batch(model=model, language="en", files=audio, temperature=0)
     for response, reference in zip(batch, expected, strict=True):
         assert reference and response.text
         assert Levenshtein.normalized_distance(normalize(response.text), normalize(reference)) < 0.05
-    del api
+    engine = client._client_wrapper.engine
+    assert engine is not None and engine.alignment is None
+    encoder = engine.encoder
+    timed = api.create_batch(model=model, files=audio, language=["en", "en"], timestamp_resolution=10)
+    assert engine.encoder is encoder
+    alignment = engine.alignment
+    assert alignment is not None
+    for response, reference in zip(timed, expected_timestamps, strict=True):
+        assert response.chunks and response.alignment_error is None
+        first = response.chunks[0]
+        assert first.text == reference["chunks"][0]["text"]
+        assert first.timestamp == pytest.approx(reference["chunks"][0]["timestamp"], abs=0.08)
+    coarse = api.align_batch(model=model, files=audio, texts=expected, language=["en", "en"], timestamp_resolution=80)
+    assert all(result.chunks and result.alignment_error is None for result in coarse)
+    beam_batch = api.create_batch(model=model, files=audio, language=["en", "en"], num_beams=3)
+    for response, reference in zip(beam_batch, beam_texts, strict=True):
+        assert Levenshtein.normalized_distance(normalize(response.text), normalize(reference)) < 0.05
+    assert engine.encoder is encoder and engine.alignment is alignment
+    del api, client, engine, encoder, alignment
     gc.collect()
     torch.cuda.empty_cache()
     plans = [cached_plan(path, kind) for kind in ("encoder", "decoder")]
@@ -91,13 +119,25 @@ def test_chunked_audio_and_large_batch() -> None:
     repeated = np.tile(wave, 1 + 35 * 16000 // len(wave))
     audio = BytesIO()
     sf.write(audio, repeated, 16000, format="WAV")
-    api = cohere.Client().audio.transcriptions
-    results = api.create_batch(
-        model=model,
-        language="auto",
-        files=[data] * 16 + [audio.getvalue()],
-        request_options={"additional_body_parameters": {"transcript_mode": "clean"}},
-    )
-    assert len(results) == 17
-    assert results[0].text and results[0].text == results[15].text
-    assert len(results[16].text) > len(results[0].text)
+    client = cohere.Client()
+    api = client.audio.transcriptions
+    with patch.object(Transcriber, "decode", autospec=True, side_effect=Transcriber.decode) as decode:
+        results = api.create_batch(
+            model=model,
+            language="auto",
+            files=[data] * 32 + [audio.getvalue()],
+            transcript_mode="clean",
+            batch_size=32,
+        )
+        assert [call.args[2].shape[0] for call in decode.call_args_list] == [32, 2]
+        engine = client._client_wrapper.engine
+        assert engine is not None
+        encoder = engine.encoder
+        decode.reset_mock()
+        smaller = api.create_batch(model=model, files=[data] * 3, batch_size=2)
+        assert [call.args[2].shape[0] for call in decode.call_args_list] == [2, 1]
+        assert engine.encoder is encoder
+        assert all(result.text for result in smaller)
+    assert len(results) == 33
+    assert results[0].text and results[0].text == results[31].text
+    assert len(results[32].text) > len(results[0].text)
