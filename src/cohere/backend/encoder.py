@@ -5,7 +5,6 @@ import tensorrt as trt
 from tensorrt import ITensor as Tensor
 
 from .network import (
-    BATCH,
     FRAMES,
     HALF_FRAMES,
     MEL_FRAMES,
@@ -33,10 +32,10 @@ def convolution(g: Network, x: Tensor, key: str, stride: int, groups: int) -> Te
 def subsample(g: Network, c: dict[str, Any], mask: Tensor) -> Tensor:
     bins = c["num_mel_bins"]
     channels = c["subsampling_conv_channels"]
-    x = g.input("features", (BATCH, 1, MEL_FRAMES, bins))
+    x = g.input("features", (g.batch, 1, MEL_FRAMES, bins))
     masks = [
-        g.input("half_mask", (BATCH, 1, HALF_FRAMES, 1)),
-        g.input("quarter_mask", (BATCH, 1, QUARTER_FRAMES, 1)),
+        g.input("half_mask", (g.batch, 1, HALF_FRAMES, 1)),
+        g.input("quarter_mask", (g.batch, 1, QUARTER_FRAMES, 1)),
         mask,
     ]
     for i, m in enumerate(masks):
@@ -85,8 +84,8 @@ def encode(g: Network, config: dict[str, Any]) -> None:
     dim = width // c["num_attention_heads"]
     eps = c["rms_norm_eps"]
     factor = c["feed_forward_residual_scale"]
-    mask = g.input("frame_mask", (BATCH, 1, FRAMES, 1))
-    bias = g.input("audio_bias", (BATCH, 1, 1, FRAMES))
+    mask = g.input("frame_mask", (g.batch, 1, FRAMES, 1))
+    bias = g.input("audio_bias", (g.batch, 1, 1, FRAMES))
     cos = g.input("cos", (1, 1, FRAMES, dim))
     sin = g.input("sin", (1, 1, FRAMES, dim))
     x = subsample(g, c, mask)

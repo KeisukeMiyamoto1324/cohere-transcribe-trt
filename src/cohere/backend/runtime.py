@@ -5,7 +5,7 @@ import torch
 from torch import Tensor
 
 from .engine import Engine
-from .network import BATCH, CACHE, FRAMES
+from .network import CACHE, DEFAULT_BATCH_SIZE, FRAMES
 
 
 def rotary_tables(dim: int, theta: float, length: int) -> tuple[Tensor, Tensor]:
@@ -17,9 +17,12 @@ def rotary_tables(dim: int, theta: float, length: int) -> tuple[Tensor, Tensor]:
 
 
 class Transcriber:
-    def __init__(self, path: Path, *, graphs: bool = True) -> None:
+    def __init__(self, path: Path, *, graphs: bool = True, batch_size: int = DEFAULT_BATCH_SIZE, max_batch_size: int = DEFAULT_BATCH_SIZE) -> None:
         if not torch.cuda.is_available() or torch.version.cuda is None:
             raise RuntimeError("An NVIDIA CUDA device is required")
+        if not 1 <= batch_size <= max_batch_size:
+            raise ValueError("Batch size must be within the engine profile")
+        self.batch_size = batch_size
         config = json.loads((path / "config.json").read_text())
         generation = json.loads((path / "generation_config.json").read_text())
         self.limit = generation["max_length"]
@@ -32,8 +35,8 @@ class Transcriber:
         self.kv = dec["num_key_value_heads"]
         self.dim = dec["head_dim"]
         self.graphs = graphs
-        self.encoder = Engine(path, "encoder")
-        self.decoder = Engine(path, "decoder")
+        self.encoder = Engine(path, "encoder", max_batch_size)
+        self.decoder = Engine(path, "decoder", max_batch_size)
         self.stream = torch.cuda.Stream()
         self.frames = rotary_tables(
             enc["hidden_size"] // enc["num_attention_heads"],
@@ -141,8 +144,8 @@ class Transcriber:
         self.stream.wait_stream(caller)
         parts = []
         with torch.cuda.stream(self.stream):
-            for index in range(0, len(input_features), BATCH[2]):
-                rows = slice(index, index + BATCH[2])
+            for index in range(0, len(input_features), self.batch_size):
+                rows = slice(index, index + self.batch_size)
                 audio = self.encode(input_features[rows], attention_mask[rows])
                 parts.append(self.decode(audio, decoder_input_ids[rows], temperature))
             width = max(part.shape[1] for part in parts)

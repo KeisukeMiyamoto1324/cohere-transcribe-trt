@@ -10,16 +10,16 @@ from safetensors import safe_open
 
 from .decoder import decode
 from .encoder import encode
-from .network import Network
+from .network import DEFAULT_BATCH_SIZE, Network
 
 LOGGER = trt.Logger(trt.Logger.WARNING)
 
 
-def build(path: Path, kind: str) -> trt.IHostMemory:
+def build(path: Path, kind: str, max_batch_size: int) -> trt.IHostMemory:
     config = json.loads((path / "config.json").read_text())
     builder = trt.Builder(LOGGER)
     with safe_open(path / "model.safetensors", framework="pt", device="cpu") as weights:
-        graph = Network(builder, weights)
+        graph = Network(builder, weights, max_batch_size)
         {"encoder": encode, "decoder": decode}[kind](graph, config)
         settings = builder.create_builder_config()
         settings.add_optimization_profile(graph.profile)
@@ -31,7 +31,7 @@ def build(path: Path, kind: str) -> trt.IHostMemory:
     return plan
 
 
-def cached_plan(path: Path, kind: str) -> Path:
+def cached_plan(path: Path, kind: str, max_batch_size: int = DEFAULT_BATCH_SIZE) -> Path:
     gpu = torch.cuda.get_device_name().replace(" ", "_")
     directory = Path(
         os.environ.get(
@@ -39,11 +39,13 @@ def cached_plan(path: Path, kind: str) -> Path:
         )
     )
     directory = directory / path.name / f"{gpu}-{trt.__version__}-v1"
+    if max_batch_size != DEFAULT_BATCH_SIZE:
+        directory /= f"batch-{max_batch_size}"
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / f"{kind}.plan"
     with FileLock(str(target) + ".lock"):
         if not target.exists():
-            plan = build(path, kind)
+            plan = build(path, kind, max_batch_size)
             with NamedTemporaryFile(dir=directory, delete=False) as temp:
                 temp.write(memoryview(plan))
             os.replace(temp.name, target)
@@ -51,8 +53,8 @@ def cached_plan(path: Path, kind: str) -> Path:
 
 
 class Engine:
-    def __init__(self, path: Path, kind: str) -> None:
-        plan = cached_plan(path, kind)
+    def __init__(self, path: Path, kind: str, max_batch_size: int) -> None:
+        plan = cached_plan(path, kind, max_batch_size)
         self.runtime = trt.Runtime(LOGGER)
         self.engine = self.runtime.deserialize_cuda_engine(plan.read_bytes())
         if self.engine is None:

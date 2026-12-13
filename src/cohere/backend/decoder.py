@@ -3,7 +3,6 @@ from typing import Any
 import tensorrt as trt
 
 from .network import (
-    BATCH,
     CACHE,
     FRAMES,
     KEYS,
@@ -19,10 +18,10 @@ def decode(g: Network, config: dict[str, Any]) -> None:
     width = c["hidden_size"]
     eps = c["rms_norm_eps"]
     root = "transf_decoder._decoder."
-    tokens = g.input("tokens", (BATCH, 1), dtype=trt.int32)
+    tokens = g.input("tokens", (g.batch, 1), dtype=trt.int32)
     cos = g.input("cos", (1, 1, 1, dim))
     sin = g.input("sin", (1, 1, 1, dim))
-    mask = g.input("audio_bias", (BATCH, 1, 1, FRAMES))
+    mask = g.input("audio_bias", (g.batch, 1, 1, FRAMES))
     causal = g.input("causal", (1, 1, 1, KEYS))
     embeddings = g.const(g.weight(root + "embedding.token_embedding.weight"))
     x = g.net.add_gather(embeddings, tokens, 0).get_output(0)
@@ -35,8 +34,8 @@ def decode(g: Network, config: dict[str, Any]) -> None:
         q = g.rotate(g.norm(q, attn + "q_norm", eps), cos, sin, dim)
         k = g.rotate(g.norm(k, attn + "k_norm", eps), cos, sin, dim)
         updates.extend(g.reshape(t, 1, -1, kv, 1, dim) for t in [k, v])
-        k = g.concat([g.input(f"past_k_{i}", (BATCH, kv, CACHE, dim)), k], 2)
-        v = g.concat([g.input(f"past_v_{i}", (BATCH, kv, CACHE, dim)), v], 2)
+        k = g.concat([g.input(f"past_k_{i}", (g.batch, kv, CACHE, dim)), k], 2)
+        v = g.concat([g.input(f"past_v_{i}", (g.batch, kv, CACHE, dim)), v], 2)
         q = g.reshape(q, 0, kv, heads // kv, dim)
         y = g.reshape(g.attention(q, k, v, causal, dim), 0, 1, width)
         x = g.add(x, g.linear(y, attn + "o_proj"))
@@ -44,8 +43,8 @@ def decode(g: Network, config: dict[str, Any]) -> None:
         attn = layer + "cross_attention."
         y = g.norm(x, layer + "cross_norm", eps)
         q = g.norm(g.heads(g.linear(y, attn + "q_proj"), dim), attn + "q_norm", eps)
-        k = g.input(f"key_{i}", (BATCH, heads, FRAMES, dim))
-        v = g.input(f"value_{i}", (BATCH, heads, FRAMES, dim))
+        k = g.input(f"key_{i}", (g.batch, heads, FRAMES, dim))
+        v = g.input(f"value_{i}", (g.batch, heads, FRAMES, dim))
         y = g.reshape(g.attention(q, k, v, mask, dim), 0, 1, width)
         x = g.add(x, g.linear(y, attn + "o_proj"))
         y = g.norm(x, layer + "ffn_norm", eps)

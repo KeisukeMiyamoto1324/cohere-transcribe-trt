@@ -8,7 +8,7 @@ Op = trt.ElementWiseOperation
 Mat = trt.MatrixOperation
 
 
-BATCH = (1, 16, 16)
+DEFAULT_BATCH_SIZE = 16
 MEL_FRAMES = (1, 1600, 3520)
 HALF_FRAMES = (1, 800, 1760)
 QUARTER_FRAMES = (1, 400, 880)
@@ -18,7 +18,8 @@ KEYS = (2, 129, 513)
 
 
 class Network:
-    def __init__(self, builder: trt.Builder, weights: Any) -> None:
+    def __init__(self, builder: trt.Builder, weights: Any, max_batch_size: int) -> None:
+        self.batch = (1, min(max_batch_size, 64), max_batch_size)
         self.net = builder.create_network(
             1 << int(trt.NetworkDefinitionCreationFlag.STRONGLY_TYPED)
         )
