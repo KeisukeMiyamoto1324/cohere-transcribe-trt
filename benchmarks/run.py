@@ -27,13 +27,7 @@ def evaluate(
     proc = processor(path)
     engine: Any
     if backend == "transformers":
-        engine = (
-            AutoModelForSpeechSeq2Seq.from_pretrained(
-                str(path), dtype=torch.float16, local_files_only=True
-            )
-            .eval()
-            .to("cuda")
-        )
+        engine = AutoModelForSpeechSeq2Seq.from_pretrained(str(path), dtype=torch.float16, local_files_only=True).eval().to("cuda")
     else:
         from cohere.backend.runtime import Transcriber
 
@@ -53,9 +47,7 @@ def evaluate(
         edits = chars = 0
         for i in range(0, len(items), batch_size):
             waves, refs = zip(*items[i : i + batch_size])
-            inputs = proc.apply_transcription_request(
-                list(waves), language=language
-            ).to("cuda", dtype=torch.float16)
+            inputs = proc.apply_transcription_request(list(waves), language=language).to("cuda", dtype=torch.float16)
             max_chunks = max(max_chunks, len(inputs["input_features"]))
             if i == 0:
                 engine.generate(**inputs)
@@ -92,9 +84,7 @@ if __name__ == "__main__":
     parser.add_argument("backend", choices=("transformers", "tensorrt"))
     parser.add_argument("--data", type=Path)
     parser.add_argument("--results", type=Path, default=Path("benchmarks/results"))
-    parser.add_argument(
-        "--languages", nargs="+", choices=SUBSETS, default=list(SUBSETS)
-    )
+    parser.add_argument("--languages", nargs="+", choices=SUBSETS, default=list(SUBSETS))
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--max-batch-size", type=int)
     args = parser.parse_args()

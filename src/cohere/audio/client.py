@@ -26,9 +26,7 @@ class AudioClient:
         if self._transcriptions is None:
             from .transcriptions.client import TranscriptionsClient
 
-            self._transcriptions = TranscriptionsClient(
-                client_wrapper=self._client_wrapper
-            )
+            self._transcriptions = TranscriptionsClient(client_wrapper=self._client_wrapper)
         return self._transcriptions
 
 
@@ -47,7 +45,5 @@ class AsyncAudioClient:
         if self._transcriptions is None:
             from .transcriptions.client import AsyncTranscriptionsClient
 
-            self._transcriptions = AsyncTranscriptionsClient(
-                client_wrapper=self._client_wrapper
-            )
+            self._transcriptions = AsyncTranscriptionsClient(client_wrapper=self._client_wrapper)
         return self._transcriptions

@@ -20,9 +20,7 @@ KEYS = (2, 129, 513)
 class Network:
     def __init__(self, builder: trt.Builder, weights: Any, max_batch_size: int) -> None:
         self.batch = (1, min(max_batch_size, 64), max_batch_size)
-        self.net = builder.create_network(
-            1 << int(trt.NetworkDefinitionCreationFlag.STRONGLY_TYPED)
-        )
+        self.net = builder.create_network(1 << int(trt.NetworkDefinitionCreationFlag.STRONGLY_TYPED))
         self.profile = builder.create_optimization_profile()
         self.weights = weights
         self.arrays: list[np.ndarray] = []
@@ -37,9 +35,7 @@ class Network:
         shape = trt.Dims([s if isinstance(s, int) else -1 for s in dims])
         tensor = self.net.add_input(name, dtype, shape)
         sizes = [(d, d, d) if isinstance(d, int) else d for d in dims]
-        self.profile.set_shape(
-            name, *(trt.Dims(list(size)) for size in zip(*sizes, strict=True))
-        )
+        self.profile.set_shape(name, *(trt.Dims(list(size)) for size in zip(*sizes, strict=True)))
         return tensor
 
     def output(self, x: Tensor, name: str) -> None:
@@ -52,9 +48,7 @@ class Network:
     def const(self, data: np.ndarray) -> Tensor:
         data = np.ascontiguousarray(data)
         self.arrays.append(data)
-        return self.net.add_constant(
-            trt.Dims(list(data.shape)), trt.Weights(data)
-        ).get_output(0)
+        return self.net.add_constant(trt.Dims(list(data.shape)), trt.Weights(data)).get_output(0)
 
     def reshape(self, x: Tensor, *dims: int) -> Tensor:
         layer = self.net.add_shuffle(x)
@@ -67,9 +61,7 @@ class Network:
         return layer.get_output(0)
 
     def gather(self, x: Tensor, indices: np.ndarray, axis: int) -> Tensor:
-        return self.net.add_gather(
-            x, self.const(indices.astype(np.int32)), axis
-        ).get_output(0)
+        return self.net.add_gather(x, self.const(indices.astype(np.int32)), axis).get_output(0)
 
     def concat(self, values: list[Tensor], axis: int) -> Tensor:
         layer = self.net.add_concatenation(values)
@@ -94,9 +86,7 @@ class Network:
     def linear(self, x: Tensor, key: str, bias: bool = False) -> Tensor:
         w = self.weight(key + ".weight")
         w = w.reshape(1, w.shape[0], -1)
-        out = self.net.add_matrix_multiply(
-            x, Mat.NONE, self.const(w), Mat.TRANSPOSE
-        ).get_output(0)
+        out = self.net.add_matrix_multiply(x, Mat.NONE, self.const(w), Mat.TRANSPOSE).get_output(0)
         if bias:
             out = self.add(out, self.const(self.weight(key + ".bias")[None, None]))
         return out
@@ -104,9 +94,7 @@ class Network:
     def norm(self, x: Tensor, key: str, eps: float) -> Tensor:
         rank = len(x.shape)
         value = self.net.add_cast(x, trt.float32).get_output(0)
-        avg = self.net.add_reduce(
-            self.mul(value, value), trt.ReduceOperation.AVG, 1 << (rank - 1), True
-        ).get_output(0)
+        avg = self.net.add_reduce(self.mul(value, value), trt.ReduceOperation.AVG, 1 << (rank - 1), True).get_output(0)
         var = self.add(avg, self.const(np.full((1,) * rank, eps, np.float32)))
         inv = self.net.add_unary(var, trt.UnaryOperation.RECIP).get_output(0)
         inv_std = self.net.add_unary(inv, trt.UnaryOperation.SQRT).get_output(0)
@@ -128,14 +116,8 @@ class Network:
         swapped = self.gather(x, np.roll(np.arange(dim), dim // 2), 3)
         return self.add(self.mul(x, cos), self.mul(swapped, sin))
 
-    def attention(
-        self, q: Tensor, k: Tensor, v: Tensor, mask: Tensor, dim: int
-    ) -> Tensor:
-        scores = self.net.add_matrix_multiply(
-            self.scale(q, dim**-0.5), Mat.NONE, k, Mat.TRANSPOSE
-        ).get_output(0)
+    def attention(self, q: Tensor, k: Tensor, v: Tensor, mask: Tensor, dim: int) -> Tensor:
+        scores = self.net.add_matrix_multiply(self.scale(q, dim**-0.5), Mat.NONE, k, Mat.TRANSPOSE).get_output(0)
         softmax = self.net.add_softmax(self.add(scores, mask))
         softmax.axes = 1 << 3
-        return self.net.add_matrix_multiply(
-            softmax.get_output(0), Mat.NONE, v, Mat.NONE
-        ).get_output(0)
+        return self.net.add_matrix_multiply(softmax.get_output(0), Mat.NONE, v, Mat.NONE).get_output(0)

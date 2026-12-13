@@ -26,14 +26,8 @@ def comparison(results: Path, model: str, output: TextIO) -> None:
     )
     values = {}
     for backend in ("transformers", "tensorrt"):
-        records = {
-            lang: json.loads((results / f"{model}-{backend}-{lang}.json").read_text())
-            for lang in SUBSETS
-        }
-        records["Overall"] = {
-            key: sum(row[key] for row in records.values())
-            for key in ("samples", "seconds", "edits", "chars", "time")
-        }
+        records = {lang: json.loads((results / f"{model}-{backend}-{lang}.json").read_text()) for lang in SUBSETS}
+        records["Overall"] = {key: sum(row[key] for row in records.values()) for key in ("samples", "seconds", "edits", "chars", "time")}
         values[backend] = records
     for lang in [*SUBSETS, "Overall"]:
         a, b = values["transformers"][lang], values["tensorrt"][lang]

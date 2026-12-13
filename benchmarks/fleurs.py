@@ -30,11 +30,7 @@ REVISION = "70bb2e84b976b7e960aa89f1c648e09c59f894dd"
 
 def normalize(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).casefold()
-    return "".join(
-        c
-        for c in text
-        if not c.isspace() and not unicodedata.category(c).startswith("P")
-    )
+    return "".join(c for c in text if not c.isspace() and not unicodedata.category(c).startswith("P"))
 
 
 def samples(language: str, directory: Path | None) -> list[tuple[np.ndarray, str]]:

@@ -17,11 +17,7 @@ def compare(model: str, data: Path | None) -> None:
     engine = Transcriber(path)
     items = samples("en", data)
     waves = [wave for wave, _ in items[300:316]]
-    inputs = (
-        processor(path)
-        .apply_transcription_request(waves, language="en")
-        .to("cuda", dtype=torch.float16)
-    )
+    inputs = processor(path).apply_transcription_request(waves, language="en").to("cuda", dtype=torch.float16)
     times: dict[bool, list[float]] = {False: [], True: []}
     reference = engine.generate(**inputs)
     for use_graphs in [False, True] * 6:

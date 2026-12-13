@@ -10,9 +10,7 @@ def main() -> None:
     parser.add_argument("--language", default="auto")
     args = parser.parse_args()
     client = ClientV2()
-    for response in client.audio.transcriptions.create_batch(
-        model=args.model, language=args.language, files=args.audio, temperature=0
-    ):
+    for response in client.audio.transcriptions.create_batch(model=args.model, language=args.language, files=args.audio, temperature=0):
         print(response.text)
 
 

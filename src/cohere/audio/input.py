@@ -13,9 +13,7 @@ def read_audio(file: File, target_rate: int) -> np.ndarray:
     source = file[1] if isinstance(file, tuple) else file
     if isinstance(source, bytes):
         source = BytesIO(source)
-    samples, rate = sf.read(
-        cast(str | BinaryIO, source), dtype="float32", always_2d=True
-    )
+    samples, rate = sf.read(cast(str | BinaryIO, source), dtype="float32", always_2d=True)
     wave = samples.mean(axis=1)
     if rate != target_rate:
         factor = gcd(rate, target_rate)

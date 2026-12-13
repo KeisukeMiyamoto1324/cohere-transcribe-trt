@@ -31,15 +31,9 @@ def build(path: Path, kind: str, max_batch_size: int) -> trt.IHostMemory:
     return plan
 
 
-def cached_plan(
-    path: Path, kind: str, max_batch_size: int = DEFAULT_BATCH_SIZE
-) -> Path:
+def cached_plan(path: Path, kind: str, max_batch_size: int = DEFAULT_BATCH_SIZE) -> Path:
     gpu = torch.cuda.get_device_name().replace(" ", "_")
-    directory = Path(
-        os.environ.get(
-            "COHERE_TRT_CACHE", Path.home() / ".cache" / "cohere-transcribe-trt"
-        )
-    )
+    directory = Path(os.environ.get("COHERE_TRT_CACHE", Path.home() / ".cache" / "cohere-transcribe-trt"))
     directory = directory / path.name / f"{gpu}-{trt.__version__}-v1"
     if max_batch_size != DEFAULT_BATCH_SIZE:
         directory /= f"batch-{max_batch_size}"
@@ -64,11 +58,7 @@ class Engine:
         self.context = self.engine.create_execution_context()
         if self.context is None:
             raise RuntimeError(f"Cannot allocate TensorRT context: {plan}")
-        self.outputs = [
-            name
-            for name in self.engine
-            if self.engine.get_tensor_mode(name) == trt.TensorIOMode.OUTPUT
-        ]
+        self.outputs = [name for name in self.engine if self.engine.get_tensor_mode(name) == trt.TensorIOMode.OUTPUT]
 
     def bind(self, inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         context = self.context

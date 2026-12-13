@@ -27,9 +27,7 @@ class RawTranscriptionsClient:
         request_options: RequestOptions | None = None,
     ) -> HttpResponse[AudioTranscriptionsCreateResponse]:
 
-        texts = self._client_wrapper.transcribe(
-            model, language, [file], temperature, request_options
-        )
+        texts = self._client_wrapper.transcribe(model, language, [file], temperature, request_options)
         data = AudioTranscriptionsCreateResponse(text=texts[0])
         return HttpResponse(httpx.Response(200, json=data.model_dump()), data)
 
@@ -42,9 +40,7 @@ class RawTranscriptionsClient:
         temperature: float | None = OMIT,
         request_options: RequestOptions | None = None,
     ) -> list[AudioTranscriptionsCreateResponse]:
-        texts = self._client_wrapper.transcribe(
-            model, language, files, temperature, request_options
-        )
+        texts = self._client_wrapper.transcribe(model, language, files, temperature, request_options)
         return [AudioTranscriptionsCreateResponse(text=text) for text in texts]
 
 
@@ -62,9 +58,7 @@ class AsyncRawTranscriptionsClient:
         request_options: RequestOptions | None = None,
     ) -> AsyncHttpResponse[AudioTranscriptionsCreateResponse]:
 
-        texts = await self._client_wrapper.transcribe_async(
-            model, language, [file], temperature, request_options
-        )
+        texts = await self._client_wrapper.transcribe_async(model, language, [file], temperature, request_options)
         data = AudioTranscriptionsCreateResponse(text=texts[0])
         return AsyncHttpResponse(httpx.Response(200, json=data.model_dump()), data)
 
@@ -77,7 +71,5 @@ class AsyncRawTranscriptionsClient:
         temperature: float | None = OMIT,
         request_options: RequestOptions | None = None,
     ) -> list[AudioTranscriptionsCreateResponse]:
-        texts = await self._client_wrapper.transcribe_async(
-            model, language, files, temperature, request_options
-        )
+        texts = await self._client_wrapper.transcribe_async(model, language, files, temperature, request_options)
         return [AudioTranscriptionsCreateResponse(text=text) for text in texts]

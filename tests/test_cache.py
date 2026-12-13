@@ -6,9 +6,7 @@ import pytest
 from cohere.backend.engine import cached_plan
 
 
-def test_cache_separates_checkpoints_and_devices(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_cache_separates_checkpoints_and_devices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COHERE_TRT_CACHE", str(tmp_path))
     with (
         patch("torch.cuda.get_device_name", return_value="GPU A") as device,
@@ -28,9 +26,7 @@ def test_cache_separates_checkpoints_and_devices(
         assert plan.read_bytes() == b"encoder"
 
 
-def test_failed_build_does_not_publish_plan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_failed_build_does_not_publish_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COHERE_TRT_CACHE", str(tmp_path))
     with (
         patch("torch.cuda.get_device_name", return_value="GPU A"),

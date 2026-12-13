@@ -50,16 +50,12 @@ class Transcriber:
             enc["rope_parameters"]["rope_theta"],
             FRAMES[2],
         )
-        self.positions = rotary_tables(
-            self.dim, dec["rope_parameters"]["rope_theta"], self.limit
-        )
+        self.positions = rotary_tables(self.dim, dec["rope_parameters"]["rope_theta"], self.limit)
 
     def encode(self, features: Tensor, mask: Tensor) -> dict[str, Tensor]:
         valid = mask[:, :: self.factor].bool()
         length = valid.shape[1]
-        bias = torch.zeros_like(valid, dtype=torch.float16).masked_fill_(
-            ~valid, -torch.inf
-        )[:, None, None, :]
+        bias = torch.zeros_like(valid, dtype=torch.float16).masked_fill_(~valid, -torch.inf)[:, None, None, :]
         inputs = {
             "features": features[:, None].contiguous(),
             "half_mask": mask[:, None, ::2, None].to(torch.float16).contiguous(),
@@ -74,13 +70,9 @@ class Transcriber:
         outputs["audio_bias"] = bias
         return outputs
 
-    def decode(
-        self, audio: dict[str, Tensor], prompt: Tensor, temperature: float
-    ) -> Tensor:
+    def decode(self, audio: dict[str, Tensor], prompt: Tensor, temperature: float) -> Tensor:
         batch, start = prompt.shape
-        ids = torch.full(
-            (batch, self.limit), self.pad, device="cuda", dtype=torch.int32
-        )
+        ids = torch.full((batch, self.limit), self.pad, device="cuda", dtype=torch.int32)
         ids[:, :start] = prompt
         finished = torch.zeros(batch, device="cuda", dtype=torch.bool)
         tokens = torch.empty((batch, 1), device="cuda", dtype=torch.int32)
@@ -98,9 +90,7 @@ class Transcriber:
             if offset:
                 new_cache[:, :, :, :offset].copy_(cache)
             cache = new_cache
-            causal = torch.zeros(
-                (1, 1, 1, capacity + 1), device="cuda", dtype=torch.float16
-            )
+            causal = torch.zeros((1, 1, 1, capacity + 1), device="cuda", dtype=torch.float16)
             causal[..., offset:capacity] = -torch.inf
             inputs["causal"] = causal
             for i in range(self.layers):
@@ -126,9 +116,7 @@ class Transcriber:
                     continue
                 logits = outputs["logits"][:, 0]
                 if temperature:
-                    token = torch.multinomial(
-                        (logits.float() / temperature).softmax(-1), 1
-                    )[:, 0]
+                    token = torch.multinomial((logits.float() / temperature).softmax(-1), 1)[:, 0]
                 else:
                     token = logits.argmax(-1)
                 ids[:, pos + 1] = token.masked_fill(finished, self.pad)
@@ -156,12 +144,7 @@ class Transcriber:
                 audio = self.encode(input_features[rows], attention_mask[rows])
                 parts.append(self.decode(audio, decoder_input_ids[rows], temperature))
             width = max(part.shape[1] for part in parts)
-            result = torch.cat(
-                [
-                    torch.nn.functional.pad(p, (0, width - p.shape[1]), value=self.pad)
-                    for p in parts
-                ]
-            )
+            result = torch.cat([torch.nn.functional.pad(p, (0, width - p.shape[1]), value=self.pad) for p in parts])
         caller.wait_stream(self.stream)
         result.record_stream(caller)
         return result

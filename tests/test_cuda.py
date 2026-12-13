@@ -43,16 +43,8 @@ def test_transcription(model: str, monkeypatch: pytest.MonkeyPatch) -> None:
     proc = processor(path)
     waves = [read_audio(data, 16000) for data in audio]
     assert len(waves[0]) != len(waves[1])
-    inputs = proc.apply_transcription_request(waves, language="en").to(
-        "cuda", dtype=torch.float16
-    )
-    baseline = (
-        AutoModelForSpeechSeq2Seq.from_pretrained(
-            str(path), dtype=torch.float16, local_files_only=True
-        )
-        .eval()
-        .to("cuda")
-    )
+    inputs = proc.apply_transcription_request(waves, language="en").to("cuda", dtype=torch.float16)
+    baseline = AutoModelForSpeechSeq2Seq.from_pretrained(str(path), dtype=torch.float16, local_files_only=True).eval().to("cuda")
     expected = proc.decode(
         baseline.generate(**inputs).cpu(),
         skip_special_tokens=True,
@@ -65,12 +57,7 @@ def test_transcription(model: str, monkeypatch: pytest.MonkeyPatch) -> None:
     batch = api.create_batch(model=model, language="en", files=audio, temperature=0)
     for response, reference in zip(batch, expected, strict=True):
         assert reference and response.text
-        assert (
-            Levenshtein.normalized_distance(
-                normalize(response.text), normalize(reference)
-            )
-            < 0.05
-        )
+        assert Levenshtein.normalized_distance(normalize(response.text), normalize(reference)) < 0.05
     del api
     gc.collect()
     torch.cuda.empty_cache()
@@ -78,13 +65,8 @@ def test_transcription(model: str, monkeypatch: pytest.MonkeyPatch) -> None:
     mtimes = [p.stat().st_mtime_ns for p in plans]
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     monkeypatch.setattr(socket.socket, "connect", prohibit_network)
-    single = cohere.Client().audio.transcriptions.create(
-        model=model, language="en", file=audio[0]
-    )
-    assert (
-        Levenshtein.normalized_distance(normalize(single.text), normalize(expected[0]))
-        < 0.05
-    )
+    single = cohere.Client().audio.transcriptions.create(model=model, language="en", file=audio[0])
+    assert Levenshtein.normalized_distance(normalize(single.text), normalize(expected[0])) < 0.05
     assert [p.stat().st_mtime_ns for p in plans] == mtimes
 
 

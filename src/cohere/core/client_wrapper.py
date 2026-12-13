@@ -33,9 +33,7 @@ class SyncClientWrapper:
             raise ValueError("Temperature must be between 0 and 1")
         params = options.get("additional_body_parameters", {}) if options else {}
         if params.keys() - {"transcript_mode"}:
-            raise ValueError(
-                "Only transcript_mode is supported in additional_body_parameters"
-            )
+            raise ValueError("Only transcript_mode is supported in additional_body_parameters")
         import torch
 
         from ..audio.input import read_audio
@@ -50,13 +48,8 @@ class SyncClientWrapper:
                 self.processor = processor(path)
                 self.engine = Transcriber(path)
                 self.model = name
-            waves = [
-                read_audio(file, self.processor.feature_extractor.sampling_rate)
-                for file in files
-            ]
-            inputs = self.processor.apply_transcription_request(
-                waves, language=None if language == "auto" else language, **params
-            ).to("cuda", dtype=torch.float16)
+            waves = [read_audio(file, self.processor.feature_extractor.sampling_rate) for file in files]
+            inputs = self.processor.apply_transcription_request(waves, language=None if language == "auto" else language, **params).to("cuda", dtype=torch.float16)
             ids = self.engine.generate(**inputs, temperature=value)
             return self.processor.decode(
                 ids.cpu(),
@@ -76,6 +69,4 @@ class AsyncClientWrapper(SyncClientWrapper):
     ) -> list[str]:
         import asyncio
 
-        return await asyncio.get_running_loop().run_in_executor(
-            self.executor, self.transcribe, model, language, files, temperature, options
-        )
+        return await asyncio.get_running_loop().run_in_executor(self.executor, self.transcribe, model, language, files, temperature, options)

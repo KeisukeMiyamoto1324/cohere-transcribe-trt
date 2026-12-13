@@ -20,9 +20,7 @@ def convolution(g: Network, x: Tensor, key: str, stride: int, groups: int) -> Te
     w = np.ascontiguousarray(weight)
     b = g.weight(key + ".bias")
     g.arrays.extend([w, b])
-    layer = g.net.add_convolution_nd(
-        x, w.shape[0], trt.Dims(list(w.shape[2:])), trt.Weights(w), trt.Weights(b)
-    )
+    layer = g.net.add_convolution_nd(x, w.shape[0], trt.Dims(list(w.shape[2:])), trt.Weights(w), trt.Weights(b))
     layer.stride_nd = trt.Dims([stride, stride])
     layer.padding_nd = trt.Dims([w.shape[2] // 2, w.shape[3] // 2])
     layer.num_groups = groups
@@ -52,9 +50,7 @@ def subsample(g: Network, c: dict[str, Any], mask: Tensor) -> Tensor:
             x = convolution(g, x, f"encoder.pre_encode.conv.{idx + 1}", 1, 1)
             x = g.mul(x, m)
         x = g.silu(x)
-    x = g.reshape(
-        g.permute(x, 0, 2, 1, 3), 0, 0, channels * bins // c["subsampling_factor"]
-    )
+    x = g.reshape(g.permute(x, 0, 2, 1, 3), 0, 0, channels * bins // c["subsampling_factor"])
     return g.linear(x, "encoder.pre_encode.out", True)
 
 
@@ -67,9 +63,7 @@ def conformer_conv(g: Network, x: Tensor, key: str, mask: Tensor, width: int) ->
     x = convolution(g, x, key + ".depthwise_conv", 1, width)
     x = g.reshape(g.permute(x, 0, 2, 1, 3), 0, 0, width)
     bn = key + ".batch_norm."
-    scale = g.weight(bn + "weight").astype(np.float32) / np.sqrt(
-        g.weight(bn + "running_var").astype(np.float32) + 1e-5
-    )
+    scale = g.weight(bn + "weight").astype(np.float32) / np.sqrt(g.weight(bn + "running_var").astype(np.float32) + 1e-5)
     shift = g.weight(bn + "bias") - g.weight(bn + "running_mean") * scale
     x = g.add(
         g.mul(x, g.const(scale[None, None].astype(np.float16))),

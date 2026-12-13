@@ -41,10 +41,22 @@ pythonpath = ["src", "."]
 testpaths = ["tests"]
 markers = ["cuda: integration with TensorRT and downloaded checkpoints"]
 
+[tool.ruff]
+target-version = "py312"
+line-length = 176
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "W"]
+
 [tool.pyright]
-useLibraryCodeForTypes = false
-include = ["src","tests","examples","benchmarks"]
-extraPaths = ["src"]
+include = ["src", "mlx", "whisper", "tests"]
 venvPath = "."
 venv = "venv"
-pythonVersion = "3.11"
+pythonVersion = "3.12"
+typeCheckingMode = "off"
+reportMissingImports = "error"
+reportMissingModuleSource = "error"
+reportUndefinedVariable = "error"
+reportUnboundVariable = "error"
+reportPossiblyUnboundVariable = "error"
+reportDuplicateImport = "error"

@@ -26,9 +26,7 @@ import cohere
 client = cohere.ClientV2()
 api = client.audio.transcriptions
 with open("speech.wav", "rb") as audio:
-    result = api.create(
-        model="cohere-transcribe-2.0", language="en", file=audio, temperature=0
-    )
+    result = api.create(model="cohere-transcribe-2.0", language="en", file=audio, temperature=0)
 print(result.text)
 
 results = api.create_batch(
