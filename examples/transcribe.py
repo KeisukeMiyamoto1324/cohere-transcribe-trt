@@ -1,3 +1,8 @@
+# ---------------------------------------------------------
+# Turn one or more audio files into text with Cohere Transcribe 2 on your NVIDIA GPU.
+# The model runs locally without a Cohere API key. Use --batch-size to control decoder batch size.
+# $ python examples/transcribe.py first.wav second.wav --language en --batch-size 16
+# ---------------------------------------------------------
 import argparse
 
 from cohere import ClientV2
