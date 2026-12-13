@@ -1,6 +1,4 @@
-import asyncio
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -23,8 +21,7 @@ def normalize_languages(language: Language | Sequence[Language], count: int) -> 
 
 
 class SyncClientWrapper:
-    def __init__(self, executor: ThreadPoolExecutor) -> None:
-        self.executor = executor
+    def __init__(self) -> None:
         self.lock = Lock()
         self.engine: Transcriber | None = None
         self.model = ""
@@ -133,25 +130,3 @@ class SyncClientWrapper:
                 audio_chunk_index=chunks,
             )
             return [AudioTranscriptionsCreateResponse.model_validate({**result, "text": text}) for text, result in zip(texts, results, strict=True)]
-
-
-class AsyncClientWrapper(SyncClientWrapper):
-    async def transcribe_async(
-        self,
-        model: str,
-        language: Language | Sequence[Language],
-        files: Sequence[File],
-        temperature: float | None,
-        transcript_mode: TranscriptMode | Sequence[TranscriptMode],
-        timestamp_resolution: TimestampResolution | None,
-        num_beams: int,
-        batch_size: int | None = None,
-    ) -> list["AudioTranscriptionsCreateResponse"]:
-        return await asyncio.get_running_loop().run_in_executor(
-            self.executor, self.transcribe, model, language, files, temperature, transcript_mode, timestamp_resolution, num_beams, batch_size
-        )
-
-    async def align_async(
-        self, model: str, language: Language | Sequence[Language], files: Sequence[File], texts: Sequence[str], timestamp_resolution: TimestampResolution
-    ) -> list["AudioTranscriptionsCreateResponse"]:
-        return await asyncio.get_running_loop().run_in_executor(self.executor, self.align, model, language, files, texts, timestamp_resolution)

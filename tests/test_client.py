@@ -1,4 +1,3 @@
-import asyncio
 from io import BytesIO
 from unittest.mock import patch
 
@@ -27,14 +26,14 @@ def test_local_create(client_type: type[cohere.Client]) -> None:
         raw.close()
 
 
-@pytest.mark.parametrize("client_type", [cohere.AsyncClient, cohere.AsyncClientV2])
-def test_async(client_type: type[cohere.AsyncClient]) -> None:
+@pytest.mark.parametrize("client_type", [cohere.Client, cohere.ClientV2])
+def test_create_batch(client_type: type[cohere.Client]) -> None:
     api = client_type().audio.transcriptions
     with patch.object(SyncClientWrapper, "transcribe", side_effect=[[AudioTranscriptionsCreateResponse(text=value) for value in row] for row in (["a", "b"], ["c"])]) as mock:
-        batch = asyncio.run(api.create_batch(model="m", language="auto", files=[b"one", b"two"], batch_size=32))
+        batch = api.create_batch(model="m", language="auto", files=[b"one", b"two"], batch_size=32)
         mock.assert_called_once_with("m", "auto", [b"one", b"two"], None, "verbatim", None, 1, 32)
         assert [x.text for x in batch] == ["a", "b"]
-        single = asyncio.run(api.create(model="m", language="en", file=b"three"))
+        single = api.create(model="m", language="en", file=b"three")
         assert single.text == "c"
 
 
@@ -58,13 +57,13 @@ def test_stereo_resampling() -> None:
         np.testing.assert_allclose(wave, np.zeros(1600), atol=1e-6)
 
 
-def test_align_async() -> None:
+def test_raw_alignment() -> None:
     from cohere.audio.transcriptions.types.audio_transcriptions_create_response import WordTimestamp
 
-    api = cohere.AsyncClient().audio.transcriptions
+    api = cohere.Client().audio.transcriptions
     aligned = AudioTranscriptionsCreateResponse(text="a", chunks=[WordTimestamp(text="a", timestamp=(0.0, 0.08))])
     with patch.object(SyncClientWrapper, "align", return_value=[aligned]) as mock:
-        response = asyncio.run(api.with_raw_response.align(model="m", language=None, file=b"audio", text="a", timestamp_resolution=80))
+        response = api.with_raw_response.align(model="m", language=None, file=b"audio", text="a", timestamp_resolution=80)
         mock.assert_called_once_with("m", None, [b"audio"], ["a"], 80)
         assert response.response.json()["chunks"] == [{"text": "a", "timestamp": [0.0, 0.08]}]
 

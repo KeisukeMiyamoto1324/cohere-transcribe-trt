@@ -40,18 +40,3 @@ class HttpResponse(BaseHttpResponse, Generic[T]):
 
     def close(self) -> None:
         self._response.close()
-
-
-class AsyncHttpResponse(BaseHttpResponse, Generic[T]):
-    _data: T
-
-    def __init__(self, response: httpx.Response, data: T) -> None:
-        super().__init__(response)
-        self._data = data
-
-    @property
-    def data(self) -> T:
-        return self._data
-
-    async def close(self) -> None:
-        await self._response.aclose()

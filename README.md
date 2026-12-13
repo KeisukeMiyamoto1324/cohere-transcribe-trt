@@ -50,7 +50,7 @@ aligned = api.align(
 print(aligned.chunks, aligned.unaligned_words, aligned.alignment_error)
 ```
 
-`Client` and `ClientV2` expose the same audio methods. With `AsyncClient` or `AsyncClientV2`, await the corresponding calls. One client serializes requests and holds one model in GPU memory. Reuse the client for repeated requests. Switching the model reloads its engines. The full model IDs with the `CohereLabs/` prefix also work.
+`Client` and `ClientV2` expose the same audio methods. One client serializes requests and holds one model in GPU memory. Reuse the client for repeated requests. Switching the model reloads its engines. The full model IDs with the `CohereLabs/` prefix also work.
 
 Files may be paths, encoded bytes, binary file objects or SDK file tuples. Audio is mixed to mono and resampled to 16 kHz. For batches, pass a shared language or a list with one language per file. Results are returned in input order. The official processor splits long recordings into chunks of up to 35 seconds and rejoins their text. `create_batch(batch_size=32)` sets the maximum decoder batch size to 32. The default is 16. Each beam counts as one slot, so beam search handles up to `batch_size // num_beams` chunks at once. The shared encoder continues to run up to 16 chunks at a time. Sizes above 16 build a separate decoder profile on first use and require more GPU memory.
 
@@ -72,7 +72,6 @@ Each script runs locally on an NVIDIA GPU. Run the commands from the repository 
 | [Forced alignment](examples/forced_alignment.py) | Timing words in a supplied transcript |
 | [Mixed languages](examples/mixed_languages.py) | A separate language for each file in a batch |
 | [Decoding](examples/decoding.py) | Beam search and temperature sampling |
-| [Asynchronous transcription](examples/async_transcribe.py) | Awaiting a result with asyncio |
 
 ## Implementation and limits
 

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import typing
 
-from ..core.client_wrapper import AsyncClientWrapper, SyncClientWrapper
-from .raw_client import AsyncRawAudioClient, RawAudioClient
+from ..core.client_wrapper import SyncClientWrapper
+from .raw_client import RawAudioClient
 
 if typing.TYPE_CHECKING:
-    from .transcriptions.client import AsyncTranscriptionsClient, TranscriptionsClient
+    from .transcriptions.client import TranscriptionsClient
 
 
 class AudioClient:
@@ -27,23 +27,4 @@ class AudioClient:
             from .transcriptions.client import TranscriptionsClient
 
             self._transcriptions = TranscriptionsClient(client_wrapper=self._client_wrapper)
-        return self._transcriptions
-
-
-class AsyncAudioClient:
-    def __init__(self, *, client_wrapper: AsyncClientWrapper) -> None:
-        self._raw_client = AsyncRawAudioClient(client_wrapper=client_wrapper)
-        self._client_wrapper = client_wrapper
-        self._transcriptions: AsyncTranscriptionsClient | None = None
-
-    @property
-    def with_raw_response(self) -> AsyncRawAudioClient:
-        return self._raw_client
-
-    @property
-    def transcriptions(self) -> AsyncTranscriptionsClient:
-        if self._transcriptions is None:
-            from .transcriptions.client import AsyncTranscriptionsClient
-
-            self._transcriptions = AsyncTranscriptionsClient(client_wrapper=self._client_wrapper)
         return self._transcriptions
