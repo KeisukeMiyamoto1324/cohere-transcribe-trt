@@ -60,6 +60,20 @@ python examples/transcribe.py --batch-size 32 --language en first.wav second.fla
 
 Choose `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi` or `zh`. Use `auto` for language detection. The default transcript mode is `verbatim`. Omitted or zero temperature uses greedy decoding. Values above zero through one enable sampling. Use `num_beams=2` through `16` with zero temperature for beam search. Each beam counts toward the decoder batch limit.
 
+## Examples
+
+Each script runs locally on an NVIDIA GPU. Run the commands from the repository root after installing the package.
+
+| Example | What it shows |
+|---|---|
+| [Transcription](examples/transcribe.py) | One or more files with an optional decoder batch size |
+| [Transcript modes](examples/transcript_modes.py) | Verbatim and clean text for the same recording |
+| [Word timestamps](examples/word_timestamps.py) | Start and end times for generated words or tokens |
+| [Forced alignment](examples/forced_alignment.py) | Timing words in a supplied transcript |
+| [Mixed languages](examples/mixed_languages.py) | A separate language for each file in a batch |
+| [Decoding](examples/decoding.py) | Beam search and temperature sampling |
+| [Asynchronous transcription](examples/async_transcribe.py) | Awaiting a result with asyncio |
+
 ## Implementation and limits
 
 The encoder uses a convolutional subsampler, FastConformer blocks and a projection into per-layer cross-attention keys and values. The decoder uses grouped-query self-attention with a KV cache. Both networks are built directly in TensorRT from the safetensors checkpoint. The SDK uses Transformers for processing and PyTorch for conversion, tensor management and token selection. Model execution requires TensorRT and CUDA.
