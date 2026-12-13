@@ -23,7 +23,7 @@ The Hugging Face cache holds the processor and weights. Engines are stored in `~
 ```python
 import cohere
 
-client = cohere.CohereTranscribeClient()
+client = cohere.CohereTranscribe2Client()
 api = client.audio.transcriptions
 with open("speech.wav", "rb") as audio:
     result = api.create(model="cohere-transcribe-2.0", language="en", file=audio, temperature=0)
@@ -50,7 +50,7 @@ aligned = api.align(
 print(aligned.chunks, aligned.unaligned_words, aligned.alignment_error)
 ```
 
-`CohereTranscribeClient()` takes no constructor arguments. Call transcription methods directly to receive a result object. Use `model_dump()` or `model_dump_json()` to serialize that result. One client serializes requests and holds one model in GPU memory. Reuse the client for repeated requests. Switching the model reloads its engines. The full model IDs with the `CohereLabs/` prefix also work.
+`CohereTranscribe2Client()` takes no constructor arguments. Call transcription methods directly to receive a result object. Use `model_dump()` or `model_dump_json()` to serialize that result. One client serializes requests and holds one model in GPU memory. Reuse the client for repeated requests. Switching the model reloads its engines. The full model IDs with the `CohereLabs/` prefix also work.
 
 Files may be paths, encoded bytes, binary file objects or SDK file tuples. Audio is mixed to mono and resampled to 16 kHz. For batches, pass a shared language or a list with one language per file. Results are returned in input order. The official processor splits long recordings into chunks of up to 35 seconds and rejoins their text. `create_batch(batch_size=32)` sets the maximum decoder batch size to 32. The default is 16. Each beam counts as one slot, so beam search handles up to `batch_size // num_beams` chunks at once. The shared encoder continues to run up to 16 chunks at a time. Sizes above 16 build a separate decoder profile on first use and require more GPU memory.
 

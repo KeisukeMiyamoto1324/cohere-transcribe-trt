@@ -2,7 +2,7 @@ from .audio.client import AudioClient
 from .core.client_wrapper import SyncClientWrapper
 
 
-class CohereTranscribeClient:
+class CohereTranscribe2Client:
     def __init__(self) -> None:
         self._client_wrapper = SyncClientWrapper()
         self._audio: AudioClient | None = None

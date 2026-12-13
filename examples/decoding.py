@@ -5,7 +5,7 @@
 # ---------------------------------------------------------
 import argparse
 
-from cohere import CohereTranscribeClient
+from cohere import CohereTranscribe2Client
 
 
 def main() -> None:
@@ -17,7 +17,7 @@ def main() -> None:
     decoding.add_argument("--temperature", type=float, default=0.0)
     args = parser.parse_args()
 
-    api = CohereTranscribeClient().audio.transcriptions
+    api = CohereTranscribe2Client().audio.transcriptions
     result = api.create(model="cohere-transcribe-2.0-nano", file=args.audio, language=args.language, num_beams=args.num_beams, temperature=args.temperature)
     print(result.text)
 

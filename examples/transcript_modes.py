@@ -6,7 +6,7 @@
 import argparse
 from typing import Literal
 
-from cohere import CohereTranscribeClient
+from cohere import CohereTranscribe2Client
 
 
 def main() -> None:
@@ -15,7 +15,7 @@ def main() -> None:
     parser.add_argument("--language", default="auto")
     args = parser.parse_args()
 
-    api = CohereTranscribeClient().audio.transcriptions
+    api = CohereTranscribe2Client().audio.transcriptions
     modes: tuple[Literal["verbatim"], Literal["clean"]] = ("verbatim", "clean")
     for mode in modes:
         result = api.create(model="cohere-transcribe-2.0-nano", file=args.audio, language=args.language, transcript_mode=mode)
