@@ -144,6 +144,20 @@ class Transcriber:
         warmup = first + int(prefill_logits is not None)
         position.fill_(first)
         for pos in range(first, self.limit - 1):
+            if graph is not None and beam is None and not temperature:
+                if pos == first and prefill_logits is not None:
+                    self.advance_greedy(prefill_logits, ids, position, finished)
+                elif pos == warmup:
+                    self.greedy_step(tokens, logits, ids, position, finished)
+                else:
+                    if pos == warmup + 1:
+                        graph.capture_begin()
+                        self.greedy_step(tokens, logits, ids, position, finished)
+                        graph.capture_end()
+                    graph.replay()
+                if (pos + 2) % 4 == 0 and finished.all().item():
+                    return ids[:, : pos + 2]
+                continue
             if pos == first and prefill_logits is not None:
                 scores = prefill_logits
             else:
@@ -171,6 +185,19 @@ class Transcriber:
             if (pos + 2) % 4 == 0 and finished.all().item():
                 return ids[:, : pos + 2]
         return ids if beam is None else beam.result(ids, self.limit)
+
+    def greedy_step(self, tokens: Tensor, logits: Tensor, ids: Tensor, position: Tensor, finished: Tensor) -> None:
+        assert self.decoder is not None
+        tokens.copy_(ids.index_select(1, position[:1].long()))
+        self.decoder.execute(self.stream.cuda_stream)
+        self.advance_greedy(logits, ids, position, finished)
+
+    def advance_greedy(self, logits: Tensor, ids: Tensor, position: Tensor, finished: Tensor) -> None:
+        token = logits.argmax(-1)
+        index = (position.long() + 1)[:, None]
+        ids.scatter_(1, index, token.masked_fill(finished, self.pad).to(torch.int32)[:, None])
+        finished.logical_or_(token == self.eos)
+        position.add_(1)
 
     @torch.inference_mode()
     def generate(
