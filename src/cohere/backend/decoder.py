@@ -19,12 +19,12 @@ def decode(g: Network, config: dict[str, Any]) -> None:
     width = c["hidden_size"]
     eps = c["rms_norm_eps"]
     root = "transf_decoder._decoder."
-    tokens = g.input("tokens", (g.batch, TOKENS), dtype=trt.int32)
+    tokens = g.input("tokens", (g.batch, TOKENS), dtype=trt.int32, step_axis=1)
     cos = g.input("cos", (TOKENS[2], dim // 2))
     sin = g.input("sin", (TOKENS[2], dim // 2))
     mask = g.input("audio_bias", (g.batch, 1, 1, FRAMES), dtype=trt.bool)
     position = g.input("position", (g.batch,), dtype=trt.int32)
-    positions = g.input("positions", (g.batch, TOKENS), dtype=trt.int32)
+    positions = g.input("positions", (g.batch, TOKENS), dtype=trt.int32, step_axis=1)
     steps = g.slice(g.net.add_shape(tokens).get_output(0), 1, 1, 0)
     length = g.add(position, g.net.add_cast(steps, trt.int32).get_output(0))
     embeddings = g.const(g.weight(root + "embedding.token_embedding.weight"))

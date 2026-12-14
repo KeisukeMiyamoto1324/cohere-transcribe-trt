@@ -138,7 +138,7 @@ class Transcriber:
             prefill = dict(inputs, tokens=ids[:, :start].contiguous(), positions=self.indices[:start].expand(batch, -1).contiguous())
             prefill_logits = self.decoder.bind(prefill)["logits"][:, 0]
             self.decoder.execute(self.stream.cuda_stream)
-        outputs = self.decoder.bind(inputs)
+        outputs = self.decoder.bind(inputs, profile=int(batch == min(self.decoder_profile, 64)), stream=self.stream.cuda_stream)
         logits = outputs["logits"][:, 0]
         graph = torch.cuda.CUDAGraph() if self.graphs else None
         warmup = first + int(prefill_logits is not None)

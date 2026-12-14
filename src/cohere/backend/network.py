@@ -18,12 +18,22 @@ TOKENS = (1, 1, 512)
 
 
 class Network:
-    def __init__(self, builder: trt.Builder, weights: Any, max_batch_size: int) -> None:
+    def __init__(self, builder: trt.Builder, weights: Any, max_batch_size: int, decode_steps: bool = False) -> None:
         self.batch = (1, min(max_batch_size, 64), max_batch_size)
         self.net = builder.create_network(1 << int(trt.NetworkDefinitionCreationFlag.STRONGLY_TYPED))
         self.profile = builder.create_optimization_profile()
+        self.step_profile = builder.create_optimization_profile() if decode_steps else None
         self.weights = weights
         self.arrays: list[np.ndarray] = []
+        self.dimensions = {
+            self.batch: "batch",
+            MEL_FRAMES: "mel_frames",
+            HALF_FRAMES: "half_frames",
+            QUARTER_FRAMES: "quarter_frames",
+            FRAMES: "audio_frames",
+            CACHE: "cache_frames",
+            TOKENS: "query_tokens",
+        }
 
     def input(
         self,
@@ -31,11 +41,18 @@ class Network:
         dims: tuple[int | tuple[int, int, int], ...],
         *,
         dtype: trt.DataType = trt.float16,
+        step_axis: int | None = None,
     ) -> Tensor:
         shape = trt.Dims([s if isinstance(s, int) else -1 for s in dims])
         tensor = self.net.add_input(name, dtype, shape)
+        for axis, size in enumerate(dims):
+            if size in self.dimensions:
+                tensor.set_dimension_name(axis, self.dimensions[size])
         sizes = [(d, d, d) if isinstance(d, int) else d for d in dims]
         self.profile.set_shape(name, *(trt.Dims(list(size)) for size in zip(*sizes, strict=True)))
+        if self.step_profile is not None:
+            step_sizes = [(size[1],) * 3 if size == self.batch or axis == step_axis else size for axis, size in enumerate(sizes)]
+            self.step_profile.set_shape(name, *(trt.Dims(list(size)) for size in zip(*step_sizes, strict=True)))
         return tensor
 
     def output(self, x: Tensor, name: str) -> None:

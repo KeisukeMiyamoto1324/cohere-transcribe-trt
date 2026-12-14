@@ -20,13 +20,15 @@ def build(path: Path, kind: str, max_batch_size: int) -> trt.IHostMemory:
     config = json.loads((path / "config.json").read_text())
     builder = trt.Builder(LOGGER)
     with safe_open(path / "model.safetensors", framework="pt", device="cpu") as weights:
-        graph = Network(builder, weights, max_batch_size)
+        graph = Network(builder, weights, max_batch_size, decode_steps=kind == "decoder")
         {"encoder": encode, "decoder": decode, "alignment": alignment_heads}[kind](graph, config)
         settings = builder.create_builder_config()
         settings.add_optimization_profile(graph.profile)
+        if graph.step_profile is not None:
+            settings.add_optimization_profile(graph.step_profile)
         workspace_gib = 2 if max_batch_size <= DEFAULT_BATCH_SIZE else 8
         settings.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, workspace_gib << 30)
-        settings.builder_optimization_level = 3
+        settings.builder_optimization_level = 5
         plan = builder.build_serialized_network(graph.net, settings)
     if plan is None:
         raise RuntimeError(f"TensorRT failed to build {kind}")
@@ -40,7 +42,7 @@ def cached_plan(path: Path, kind: str, max_batch_size: int = DEFAULT_BATCH_SIZE)
     if max_batch_size != DEFAULT_BATCH_SIZE:
         directory /= f"batch-{max_batch_size}"
     directory.mkdir(parents=True, exist_ok=True)
-    plan_name = {"encoder": "encoder-fused-attention", "decoder": "decoder-fused-attention", "alignment": "alignment-projections"}[kind]
+    plan_name = {"encoder": "encoder-v6", "decoder": "decoder-v7", "alignment": "alignment-v3"}[kind]
     target = directory / f"{plan_name}.plan"
     with FileLock(str(target) + ".lock"):
         if not target.exists():
@@ -64,9 +66,15 @@ class Engine:
         output_names = [name for name in self.engine if self.engine.get_tensor_mode(name) == trt.TensorIOMode.OUTPUT]
         self.aliases = {name: source for name in output_names if (source := self.engine.get_aliased_input_tensor(name))}
         self.outputs = [name for name in output_names if name not in self.aliases]
+        self.contexts = {0: self.context}
 
-    def bind(self, inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        context = self.context
+    def bind(self, inputs: dict[str, torch.Tensor], *, profile: int = 0, stream: int = 0) -> dict[str, torch.Tensor]:
+        if profile not in self.contexts:
+            context = self.engine.create_execution_context(trt.ExecutionContextAllocationStrategy.ON_PROFILE_CHANGE)
+            if context is None or not context.set_optimization_profile_async(profile, stream):
+                raise RuntimeError(f"Cannot initialize TensorRT profile {profile}")
+            self.contexts[profile] = context
+        context = self.context = self.contexts[profile]
         for name, t in inputs.items():
             if not t.is_contiguous() or not t.is_cuda:
                 raise ValueError(f"{name} must be contiguous on CUDA")
