@@ -79,7 +79,7 @@ def encode(g: Network, config: dict[str, Any]) -> None:
     eps = c["rms_norm_eps"]
     factor = c["feed_forward_residual_scale"]
     mask = g.input("frame_mask", (g.batch, 1, FRAMES, 1))
-    bias = g.input("audio_bias", (g.batch, 1, 1, FRAMES))
+    bias = g.input("audio_bias", (g.batch, 1, 1, FRAMES), dtype=trt.bool)
     cos = g.input("cos", (1, 1, FRAMES, dim))
     sin = g.input("sin", (1, 1, FRAMES, dim))
     features = g.input("features", (g.batch, 1, MEL_FRAMES, c["num_mel_bins"]))

@@ -40,7 +40,7 @@ def cached_plan(path: Path, kind: str, max_batch_size: int = DEFAULT_BATCH_SIZE)
     if max_batch_size != DEFAULT_BATCH_SIZE:
         directory /= f"batch-{max_batch_size}"
     directory.mkdir(parents=True, exist_ok=True)
-    plan_name = {"encoder": "encoder-projections", "decoder": "decoder-projections", "alignment": "alignment-projections"}[kind]
+    plan_name = {"encoder": "encoder-fused-attention", "decoder": "decoder-fused-attention", "alignment": "alignment-projections"}[kind]
     target = directory / f"{plan_name}.plan"
     with FileLock(str(target) + ".lock"):
         if not target.exists():
@@ -61,7 +61,9 @@ class Engine:
         self.context = self.engine.create_execution_context()
         if self.context is None:
             raise RuntimeError(f"Cannot allocate TensorRT context: {plan}")
-        self.outputs = [name for name in self.engine if self.engine.get_tensor_mode(name) == trt.TensorIOMode.OUTPUT]
+        output_names = [name for name in self.engine if self.engine.get_tensor_mode(name) == trt.TensorIOMode.OUTPUT]
+        self.aliases = {name: source for name in output_names if (source := self.engine.get_aliased_input_tensor(name))}
+        self.outputs = [name for name in output_names if name not in self.aliases]
 
     def bind(self, inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         context = self.context
@@ -71,6 +73,8 @@ class Engine:
             if not context.set_input_shape(name, tuple(t.shape)):
                 raise ValueError(f"Unsupported {name} dimensions: {t.shape}")
             context.set_tensor_address(name, t.data_ptr())
+        for name, source in self.aliases.items():
+            context.set_tensor_address(name, inputs[source].data_ptr())
         outputs = {}
         for name in self.outputs:
             dims = context.get_tensor_shape(name)

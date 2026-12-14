@@ -13,8 +13,8 @@ MEL_FRAMES = (1, 1600, 3520)
 HALF_FRAMES = (1, 800, 1760)
 QUARTER_FRAMES = (1, 400, 880)
 FRAMES = (1, 200, 440)
-CACHE = (1, 128, 512)
-KEYS = (2, 129, 513)
+CACHE = (64, 64, 512)
+TOKENS = (1, 1, 512)
 
 
 class Network:
@@ -142,7 +142,6 @@ class Network:
         return self.add(self.mul(x, cos), self.mul(swapped, sin))
 
     def attention(self, q: Tensor, k: Tensor, v: Tensor, mask: Tensor, dim: int) -> Tensor:
-        scores = self.net.add_matrix_multiply(self.scale(q, dim**-0.5), Mat.NONE, k, Mat.TRANSPOSE).get_output(0)
-        softmax = self.net.add_softmax(self.add(scores, mask))
-        softmax.axes = 1 << 3
-        return self.net.add_matrix_multiply(softmax.get_output(0), Mat.NONE, v, Mat.NONE).get_output(0)
+        attention = self.net.add_attention_v2(self.scale(q, dim**-0.5), k, v, trt.AttentionNormalizationOp.SOFTMAX, trt.CausalMaskKind.NONE)
+        attention.mask = mask
+        return attention.get_output(0)

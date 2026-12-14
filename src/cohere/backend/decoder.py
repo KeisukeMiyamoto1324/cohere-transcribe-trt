@@ -1,11 +1,12 @@
 from typing import Any
 
+import numpy as np
 import tensorrt as trt
 
 from .network import (
     CACHE,
     FRAMES,
-    KEYS,
+    TOKENS,
     Network,
 )
 
@@ -18,26 +19,28 @@ def decode(g: Network, config: dict[str, Any]) -> None:
     width = c["hidden_size"]
     eps = c["rms_norm_eps"]
     root = "transf_decoder._decoder."
-    tokens = g.input("tokens", (g.batch, 1), dtype=trt.int32)
-    cos = g.input("cos", (1, 1, 1, dim))
-    sin = g.input("sin", (1, 1, 1, dim))
-    mask = g.input("audio_bias", (g.batch, 1, 1, FRAMES))
-    causal = g.input("causal", (1, 1, 1, KEYS))
+    tokens = g.input("tokens", (g.batch, TOKENS), dtype=trt.int32)
+    cos = g.input("cos", (TOKENS[2], dim // 2))
+    sin = g.input("sin", (TOKENS[2], dim // 2))
+    mask = g.input("audio_bias", (g.batch, 1, 1, FRAMES), dtype=trt.bool)
+    position = g.input("position", (g.batch,), dtype=trt.int32)
+    positions = g.input("positions", (g.batch, TOKENS), dtype=trt.int32)
+    steps = g.slice(g.net.add_shape(tokens).get_output(0), 1, 1, 0)
+    length = g.add(position, g.net.add_cast(steps, trt.int32).get_output(0))
     embeddings = g.const(g.weight(root + "embedding.token_embedding.weight"))
     x = g.net.add_gather(embeddings, tokens, 0).get_output(0)
-    updates = []
     for i in range(c["num_hidden_layers"]):
         layer = root + f"layers.{i}."
         y = g.norm(x, layer + "self_norm", eps)
         attn = layer + "self_attention."
         q, k, v = [g.heads(t, dim) for t in g.projections(y, tuple(attn + s + "_proj" for s in "qkv"))]
-        q = g.rotate(g.norm(q, attn + "q_norm", eps), cos, sin, dim)
-        k = g.rotate(g.norm(k, attn + "k_norm", eps), cos, sin, dim)
-        updates.extend(g.reshape(t, 1, -1, kv, 1, dim) for t in [k, v])
-        k = g.concat([g.input(f"past_k_{i}", (g.batch, kv, CACHE, dim)), k], 2)
-        v = g.concat([g.input(f"past_v_{i}", (g.batch, kv, CACHE, dim)), v], 2)
-        q = g.reshape(q, 0, kv, heads // kv, dim)
-        y = g.reshape(g.attention(q, k, v, causal, dim), 0, 1, width)
+        q = rotary(g, g.norm(q, attn + "q_norm", eps), cos, sin, positions)
+        k = rotary(g, g.norm(k, attn + "k_norm", eps), cos, sin, positions)
+        k = update_cache(g, k, position, kv, dim, f"k_{i}")
+        v = update_cache(g, v, position, kv, dim, f"v_{i}")
+        attention = g.net.add_attention_v2(g.scale(q, dim**-0.5), k, v, trt.AttentionNormalizationOp.SOFTMAX, trt.CausalMaskKind.LOWER_RIGHT)
+        attention.key_value_lengths = length
+        y = g.reshape(g.permute(attention.get_output(0), 0, 2, 1, 3), 0, 0, width)
         x = g.add(x, g.linear(y, attn + "o_proj"))
 
         attn = layer + "cross_attention."
@@ -45,10 +48,22 @@ def decode(g: Network, config: dict[str, Any]) -> None:
         q = g.norm(g.heads(g.linear(y, attn + "q_proj"), dim), attn + "q_norm", eps)
         k = g.input(f"key_{i}", (g.batch, heads, FRAMES, dim))
         v = g.input(f"value_{i}", (g.batch, heads, FRAMES, dim))
-        y = g.reshape(g.attention(q, k, v, mask, dim), 0, 1, width)
+        y = g.reshape(g.permute(g.attention(q, k, v, mask, dim), 0, 2, 1, 3), 0, 0, width)
         x = g.add(x, g.linear(y, attn + "o_proj"))
         y = g.norm(x, layer + "ffn_norm", eps)
         x = g.add(x, g.mlp(y, layer + "ffn", c["mlp_bias"]))
-    g.output(g.concat(updates, 0), "updates")
-    x = g.norm(x, root + "final_norm", eps)
+    x = g.norm(g.gather(x, np.array([-1]), 1), root + "final_norm", eps)
     g.output(g.linear(x, root + "embedding.token_embedding"), "logits")
+
+
+def update_cache(g: Network, update: trt.ITensor, position: trt.ITensor, heads: int, dim: int, name: str) -> trt.ITensor:
+    cache = g.input(f"past_{name}", (g.batch, heads, CACHE[2], dim))
+    result = g.net.add_kv_cache_update(cache, update, position, trt.KVCacheMode.LINEAR).get_output(0)
+    g.output(result, f"present_{name}")
+    return result
+
+
+def rotary(g: Network, x: trt.ITensor, cos: trt.ITensor, sin: trt.ITensor, positions: trt.ITensor) -> trt.ITensor:
+    layer = g.net.add_rotary_embedding(x, cos, sin, False, 0)
+    layer.set_input(3, positions)
+    return layer.get_output(0)

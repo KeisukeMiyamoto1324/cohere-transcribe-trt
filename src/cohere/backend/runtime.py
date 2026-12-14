@@ -60,12 +60,15 @@ class Transcriber:
             enc["rope_parameters"]["rope_theta"],
             FRAMES[2],
         )
-        self.positions = rotary_tables(self.dim, dec["rope_parameters"]["rope_theta"], self.limit)
+        cosine, sine = rotary_tables(self.dim, dec["rope_parameters"]["rope_theta"], self.limit)
+        self.cosine = cosine[:, : self.dim // 2].contiguous()
+        self.sine = sine[:, self.dim // 2 :].contiguous()
+        self.indices = torch.arange(self.limit, device="cuda", dtype=torch.int32)
 
     def encode(self, features: Tensor, mask: Tensor, alignment: bool = False) -> dict[str, Tensor]:
         valid = mask[:, :: self.factor].bool()
         length = valid.shape[1]
-        bias = torch.zeros_like(valid, dtype=torch.float16).masked_fill_(~valid, -torch.inf)[:, None, None, :]
+        bias = valid[:, None, None, :].contiguous()
         inputs = {
             "features": features[:, None].contiguous(),
             "half_mask": mask[:, None, ::2, None].to(torch.float16).contiguous(),
@@ -114,64 +117,59 @@ class Transcriber:
         batch, start = prompt.shape
         ids = torch.full((batch, self.limit), self.pad, device="cuda", dtype=torch.int32)
         ids[:, :start] = prompt
+        if start == self.limit:
+            return ids[::num_beams]
         beam = BeamSearch(ids, num_beams, self.eos, start) if num_beams > 1 else None
         finished = torch.zeros(batch, device="cuda", dtype=torch.bool)
         tokens = torch.empty((batch, 1), device="cuda", dtype=torch.int32)
-        cos = torch.empty((1, 1, 1, self.dim), device="cuda", dtype=torch.float16)
-        sin = torch.empty_like(cos)
-        inputs = dict(audio, tokens=tokens, cos=cos, sin=sin)
-        cache = torch.empty(0, device="cuda", dtype=torch.float16)
-        offset = 0
-        for capacity in (CACHE[1], self.limit):
-            new_cache = torch.zeros(
-                (2 * self.layers, batch, self.kv, capacity, self.dim),
-                device="cuda",
-                dtype=torch.float16,
-            )
-            if offset:
-                new_cache[:, :, :, :offset].copy_(cache)
-            cache = new_cache
-            causal = torch.zeros((1, 1, 1, capacity + 1), device="cuda", dtype=torch.float16)
-            causal[..., offset:capacity] = -torch.inf
-            inputs["causal"] = causal
-            for i in range(self.layers):
-                inputs[f"past_k_{i}"] = cache[2 * i]
-                inputs[f"past_v_{i}"] = cache[2 * i + 1]
-            outputs = self.decoder.bind(inputs)
-            graph = torch.cuda.CUDAGraph() if self.graphs else None
-            for pos in range(offset, min(capacity, self.limit - 1)):
+        position = torch.zeros(batch, device="cuda", dtype=torch.int32)
+        inputs = dict(audio, tokens=tokens, cos=self.cosine, sin=self.sine, position=position, positions=position[:, None])
+        cache = torch.zeros(
+            (2 * self.layers, batch, self.kv, CACHE[2], self.dim),
+            device="cuda",
+            dtype=torch.float16,
+        )
+        for i in range(self.layers):
+            inputs[f"past_k_{i}"] = cache[2 * i]
+            inputs[f"past_v_{i}"] = cache[2 * i + 1]
+        first = max(start - 1, 0)
+        prefill_logits = None
+        if start > 1:
+            prefill = dict(inputs, tokens=ids[:, :start].contiguous(), positions=self.indices[:start].expand(batch, -1).contiguous())
+            prefill_logits = self.decoder.bind(prefill)["logits"][:, 0]
+            self.decoder.execute(self.stream.cuda_stream)
+        outputs = self.decoder.bind(inputs)
+        logits = outputs["logits"][:, 0]
+        graph = torch.cuda.CUDAGraph() if self.graphs else None
+        warmup = first + int(prefill_logits is not None)
+        position.fill_(first)
+        for pos in range(first, self.limit - 1):
+            if pos == first and prefill_logits is not None:
+                scores = prefill_logits
+            else:
                 tokens[:, 0].copy_(ids[:, pos])
-                cos.copy_(self.positions[0][pos])
-                sin.copy_(self.positions[1][pos])
-                if graph is None or pos == offset:
+                position.fill_(pos)
+                if graph is None or pos == warmup:
                     self.decoder.execute(self.stream.cuda_stream)
                 else:
-                    if pos == offset + 1:
+                    if pos == warmup + 1:
                         graph.capture_begin()
                         self.decoder.execute(self.stream.cuda_stream)
                         graph.capture_end()
                     graph.replay()
-                cache[:, :, :, pos : pos + 1].copy_(outputs["updates"])
-                causal[..., pos] = 0
-                if pos + 1 < start:
-                    continue
-                logits = outputs["logits"][:, 0]
-                if beam is not None:
-                    parents = beam.step(logits, ids, pos + 1)
-                    if (pos + 2) % 4 == 0 and beam.done(self.limit):
-                        return beam.result(ids, pos + 2)
-                    active_cache = cache[:, :, :, : pos + 1]
-                    active_cache.copy_(active_cache.index_select(1, parents))
-                    continue
-                if temperature:
-                    token = torch.multinomial((logits.float() / temperature).softmax(-1), 1)[:, 0]
-                else:
-                    token = logits.argmax(-1)
-                ids[:, pos + 1] = token.masked_fill(finished, self.pad)
-                finished.logical_or_(token == self.eos)
-                if (pos + 2) % 4 == 0 and finished.all().item():
-                    return ids[:, : pos + 2]
-            offset = capacity
+                scores = logits
+            if beam is not None:
+                parents = beam.step(scores, ids, pos + 1)
+                if (pos + 2) % 4 == 0 and beam.done(self.limit):
+                    return beam.result(ids, pos + 2)
+                active_cache = cache[:, :, :, : pos + 1]
+                active_cache.copy_(active_cache.index_select(1, parents))
+                continue
+            token = torch.multinomial((scores.float() / temperature).softmax(-1), 1)[:, 0] if temperature else scores.argmax(-1)
+            ids[:, pos + 1] = token.masked_fill(finished, self.pad)
+            finished.logical_or_(token == self.eos)
+            if (pos + 2) % 4 == 0 and finished.all().item():
+                return ids[:, : pos + 2]
         return ids if beam is None else beam.result(ids, self.limit)
 
     @torch.inference_mode()
