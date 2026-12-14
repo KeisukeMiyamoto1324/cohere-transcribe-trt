@@ -40,7 +40,7 @@ def cached_plan(path: Path, kind: str, max_batch_size: int = DEFAULT_BATCH_SIZE)
     if max_batch_size != DEFAULT_BATCH_SIZE:
         directory /= f"batch-{max_batch_size}"
     directory.mkdir(parents=True, exist_ok=True)
-    plan_name = "encoder-v2" if kind == "encoder" else kind
+    plan_name = {"encoder": "encoder-projections", "decoder": "decoder-projections", "alignment": "alignment-projections"}[kind]
     target = directory / f"{plan_name}.plan"
     with FileLock(str(target) + ".lock"):
         if not target.exists():

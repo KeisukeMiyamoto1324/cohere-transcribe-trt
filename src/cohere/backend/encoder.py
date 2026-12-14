@@ -56,8 +56,8 @@ def subsample(g: Network, c: dict[str, Any], mask: Tensor, x: Tensor) -> Tensor:
 
 def conformer_conv(g: Network, x: Tensor, key: str, mask: Tensor, width: int) -> Tensor:
     pair = g.linear(x, key + ".pointwise_conv1", True)
-    a = g.gather(pair, np.arange(width), 2)
-    b = g.gather(pair, np.arange(width, 2 * width), 2)
+    a = g.slice(pair, 0, width, 2)
+    b = g.slice(pair, width, width, 2)
     gated = g.mul(g.mul(a, g.sigmoid(b)), mask)
     x = g.permute(g.reshape(gated, 0, 0, width, 1), 0, 2, 1, 3)
     x = convolution(g, x, key + ".depthwise_conv", 1, width)
@@ -92,7 +92,7 @@ def encode(g: Network, config: dict[str, Any]) -> None:
         x = g.add(x, g.scale(g.mlp(y, layer + "feed_forward1", c["mlp_bias"]), factor))
         y = g.norm(x, layer + "norm_self_att", eps)
         attn = layer + "self_attn."
-        q, k, v = [g.heads(g.linear(y, attn + "linear_" + s), dim) for s in "qkv"]
+        q, k, v = [g.heads(t, dim) for t in g.projections(y, tuple(attn + "linear_" + s for s in "qkv"))]
         q = g.rotate(g.norm(q, attn + "q_norm", eps), cos, sin, dim)
         k = g.rotate(g.norm(k, attn + "k_norm", eps), cos, sin, dim)
         y = g.attention(q, k, v, bias, dim)
@@ -112,10 +112,10 @@ def encode(g: Network, config: dict[str, Any]) -> None:
     decoder = "transf_decoder._decoder."
     x = g.linear(x, decoder + "encoder_bridge")
     d = config["decoder_config"]
-    for i in range(d["num_hidden_layers"]):
-        key = decoder + f"layers.{i}.cross_attention."
-        k = g.heads(g.linear(x, key + "k_proj"), d["head_dim"])
-        k = g.norm(k, key + "k_norm", d["rms_norm_eps"])
-        v = g.heads(g.linear(x, key + "v_proj"), d["head_dim"])
+    cross = [decoder + f"layers.{i}.cross_attention." for i in range(d["num_hidden_layers"])]
+    projections = g.projections(x, tuple(key + name + "_proj" for key in cross for name in "kv"))
+    for i, key in enumerate(cross):
+        k = g.norm(g.heads(projections[2 * i], d["head_dim"]), key + "k_norm", d["rms_norm_eps"])
+        v = g.heads(projections[2 * i + 1], d["head_dim"])
         g.output(k, f"key_{i}")
         g.output(v, f"value_{i}")

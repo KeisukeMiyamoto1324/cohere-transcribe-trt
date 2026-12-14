@@ -30,7 +30,7 @@ def decode(g: Network, config: dict[str, Any]) -> None:
         layer = root + f"layers.{i}."
         y = g.norm(x, layer + "self_norm", eps)
         attn = layer + "self_attention."
-        q, k, v = [g.heads(g.linear(y, attn + s + "_proj"), dim) for s in "qkv"]
+        q, k, v = [g.heads(t, dim) for t in g.projections(y, tuple(attn + s + "_proj" for s in "qkv"))]
         q = g.rotate(g.norm(q, attn + "q_norm", eps), cos, sin, dim)
         k = g.rotate(g.norm(k, attn + "k_norm", eps), cos, sin, dim)
         updates.extend(g.reshape(t, 1, -1, kv, 1, dim) for t in [k, v])

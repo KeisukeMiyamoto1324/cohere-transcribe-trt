@@ -63,6 +63,11 @@ class Network:
     def gather(self, x: Tensor, indices: np.ndarray, axis: int) -> Tensor:
         return self.net.add_gather(x, self.const(indices.astype(np.int32)), axis).get_output(0)
 
+    def slice(self, x: Tensor, start: int, size: int, axis: int) -> Tensor:
+        layer = self.net.add_slice(x, (start,), (size,), (1,))
+        layer.axes = (axis,)
+        return layer.get_output(0)
+
     def concat(self, values: list[Tensor], axis: int) -> Tensor:
         layer = self.net.add_concatenation(values)
         layer.axis = axis
@@ -84,12 +89,33 @@ class Network:
         return self.mul(x, self.sigmoid(x))
 
     def linear(self, x: Tensor, key: str, bias: bool = False) -> Tensor:
-        w = self.weight(key + ".weight")
-        w = w.reshape(1, w.shape[0], -1)
-        out = self.net.add_matrix_multiply(x, Mat.NONE, self.const(w), Mat.TRANSPOSE).get_output(0)
-        if bias:
-            out = self.add(out, self.const(self.weight(key + ".bias")[None, None]))
-        return out
+        weight = self.weight(key + ".weight")
+        offset = self.weight(key + ".bias") if bias else None
+        return self.project(x, weight, offset)
+
+    def project(self, x: Tensor, weight: np.ndarray, bias: np.ndarray | None) -> Tensor:
+        weight = weight.reshape(weight.shape[0], -1)
+        rows = self.reshape(x, -1, weight.shape[1])
+        out = self.net.add_matrix_multiply(rows, Mat.NONE, self.const(weight), Mat.TRANSPOSE).get_output(0)
+        if bias is not None:
+            out = self.add(out, self.const(bias[None]))
+        shape = self.net.add_shape(x).get_output(0)
+        prefix = self.slice(shape, 0, 2, 0)
+        sizes = self.concat([prefix, self.const(np.array([weight.shape[0]], dtype=np.int64))], 0)
+        reshape = self.net.add_shuffle(out)
+        reshape.set_input(1, sizes)
+        return reshape.get_output(0)
+
+    def projections(self, x: Tensor, keys: tuple[str, ...], bias: bool = False) -> list[Tensor]:
+        weights = [self.weight(key + ".weight") for key in keys]
+        offsets = np.concatenate([self.weight(key + ".bias") for key in keys]) if bias else None
+        joined = self.project(x, np.concatenate(weights), offsets)
+        outputs = []
+        start = 0
+        for weight in weights:
+            outputs.append(self.slice(joined, start, weight.shape[0], 2))
+            start += weight.shape[0]
+        return outputs
 
     def norm(self, x: Tensor, key: str, eps: float) -> Tensor:
         rank = len(x.shape)
@@ -105,9 +131,8 @@ class Network:
         )
 
     def mlp(self, x: Tensor, key: str, bias: bool) -> Tensor:
-        gate = self.silu(self.linear(x, key + ".gate_proj", bias))
-        up = self.linear(x, key + ".up_proj", bias)
-        return self.linear(self.mul(gate, up), key + ".down_proj", bias)
+        gate, up = self.projections(x, (key + ".gate_proj", key + ".up_proj"), bias)
+        return self.linear(self.mul(self.silu(gate), up), key + ".down_proj", bias)
 
     def heads(self, x: Tensor, dim: int) -> Tensor:
         return self.permute(self.reshape(x, 0, 0, -1, dim), 0, 2, 1, 3)
