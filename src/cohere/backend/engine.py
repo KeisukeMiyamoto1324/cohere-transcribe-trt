@@ -50,7 +50,7 @@ def cached_plan(path: Path, kind: str, max_batch_size: int = DEFAULT_BATCH_SIZE)
     if max_batch_size != DEFAULT_BATCH_SIZE:
         directory /= f"batch-{max_batch_size}"
     directory.mkdir(parents=True, exist_ok=True)
-    plan_name = {"encoder": "encoder-v6", "decoder": "decoder-v7", "alignment": "alignment-v3"}[kind]
+    plan_name = {"encoder": "encoder-v6", "decoder": "decoder-v7", "alignment": "alignment-v4"}[kind]
     target = directory / f"{plan_name}.plan"
     with FileLock(str(target) + ".lock"):
         if not target.exists():
@@ -74,6 +74,8 @@ class Engine:
         output_names = [name for name in self.engine if self.engine.get_tensor_mode(name) == trt.TensorIOMode.OUTPUT]
         self.aliases = {name: source for name in output_names if (source := self.engine.get_aliased_input_tensor(name))}
         self.outputs = [name for name in output_names if name not in self.aliases]
+        dtypes = {trt.float16: torch.float16, trt.float32: torch.float32}
+        self.output_dtypes = {name: dtypes[self.engine.get_tensor_dtype(name)] for name in self.outputs}
         self.contexts = {0: self.context}
 
     def bind(self, inputs: dict[str, torch.Tensor], *, profile: int = 0, stream: int = 0) -> dict[str, torch.Tensor]:
@@ -95,7 +97,7 @@ class Engine:
         for name in self.outputs:
             dims = context.get_tensor_shape(name)
             shape = tuple(dims[i] for i in range(len(dims)))
-            out = torch.empty(shape, device="cuda", dtype=torch.float16)
+            out = torch.empty(shape, device="cuda", dtype=self.output_dtypes[name])
             context.set_tensor_address(name, out.data_ptr())
             outputs[name] = out
         return outputs

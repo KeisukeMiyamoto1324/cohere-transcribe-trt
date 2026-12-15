@@ -67,5 +67,14 @@ def alignment_heads(g: Network, config: dict[str, Any]) -> None:
     features = g.input("features", (g.batch, 1, MEL_FRAMES, encoder["num_mel_bins"]))
     mask = g.input("mel_mask", (g.batch, 1, MEL_FRAMES, 1))
     layer = align["word_timestamp_layer"]
-    g.output(g.linear(timestamps, f"aux_ctc.heads.{layer}.net.1", True), TIMESTAMP_LOGITS)
+    key = f"aux_ctc.heads.{layer}.net.1"
+    weight = g.weight(key + ".weight").reshape(-1, encoder["hidden_size"]).astype(np.float32)
+    bias = g.const(g.weight(key + ".bias").reshape(1, -1).astype(np.float32))
+    states = g.net.add_cast(g.reshape(timestamps, -1, weight.shape[1]), trt.float32).get_output(0)
+    logits = g.net.add_matrix_multiply(states, trt.MatrixOperation.NONE, g.const(weight), trt.MatrixOperation.TRANSPOSE).get_output(0)
+    shape = g.net.add_shape(timestamps).get_output(0)
+    sizes = g.concat([g.slice(shape, 0, 2, 0), g.const(np.array([weight.shape[0]], dtype=np.int64))], 0)
+    output = g.net.add_shuffle(g.add(logits, bias))
+    output.set_input(1, sizes)
+    g.output(output.get_output(0), TIMESTAMP_LOGITS)
     g.output(word_boundaries(g, boundaries, features, mask, align), BOUNDARY_LOGITS)
