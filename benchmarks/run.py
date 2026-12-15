@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 from itertools import chain
 from pathlib import Path
@@ -26,10 +27,13 @@ def evaluate(
     batch_size: int = 16,
     max_batch_size: int | None = None,
     encoder_batch_size: int | None = None,
+    timestamp_resolution: int | None = None,
 ) -> None:
     model = model_name(model)
     if model in NVFP4_REVISIONS and backend != "tensorrt":
         raise ValueError("NVFP4 checkpoints require the TensorRT backend")
+    if timestamp_resolution is not None and backend != "tensorrt":
+        raise ValueError("Timestamp benchmarking requires the TensorRT backend")
     path = snapshot(model)
     proc = processor(path)
     engine: Any
@@ -55,6 +59,9 @@ def evaluate(
 
     if batch_size != 16:
         results /= f"batch-{batch_size}"
+    if timestamp_resolution is not None:
+        results /= f"timestamps-{timestamp_resolution}ms"
+        from cohere.backend.word_alignment import align_words
     results.mkdir(exist_ok=True, parents=True)
     for language in languages:
         items = samples(language, data)
@@ -63,6 +70,8 @@ def evaluate(
         max_chunks = 0
         peak_used_bytes = 0
         edits = chars = 0
+        timed_samples = alignment_errors = timed_units = 0
+        timestamps_hash = hashlib.sha256()
         for batch, i in enumerate(chain((0,), range(0, len(items), batch_size))):
             waves, refs = zip(*items[i : i + batch_size])
             torch.cuda.synchronize()
@@ -70,17 +79,30 @@ def evaluate(
             inputs = prepare(list(waves), language)
             torch.cuda.synchronize()
             start = perf_counter()
-            ids = engine.generate(**inputs)
+            if timestamp_resolution is None:
+                ids = engine.generate(**inputs)
+            else:
+                ids, states = engine.run(inputs["input_features"], inputs["attention_mask"], inputs["decoder_input_ids"], 0.0, 1, timestamp_resolution)
+                assert ids is not None
             torch.cuda.synchronize()
             inference = perf_counter() - start
+            ids_cpu = ids.cpu()
             texts = proc.decode(
-                ids.cpu(),
+                ids_cpu,
                 skip_special_tokens=True,
                 audio_chunk_index=inputs["audio_chunk_index"],
             )
+            if timestamp_resolution is not None:
+                rows = proc.decode(ids_cpu, skip_special_tokens=True)
+                timestamps = align_words(proc, engine, inputs, states, rows, [language] * len(rows), timestamp_resolution)
             duration = perf_counter() - batch_start
             if batch == 0:
                 continue
+            if timestamp_resolution is not None:
+                timed_samples += sum(bool(output["chunks"]) for output in timestamps)
+                alignment_errors += sum(output["alignment_error"] is not None for output in timestamps)
+                timed_units += sum(len(output["chunks"]) for output in timestamps)
+                timestamps_hash.update(json.dumps(timestamps, sort_keys=True).encode())
             elapsed += inference
             end_to_end += duration
             max_chunks = max(max_chunks, len(inputs["input_features"]))
@@ -101,6 +123,8 @@ def evaluate(
             "max_chunks": max_chunks,
             "peak_used_mib": round(peak_used_bytes / 2**20),
         }
+        if timestamp_resolution is not None:
+            row.update(timed_samples=timed_samples, alignment_errors=alignment_errors, timed_units=timed_units, timestamps_sha256=timestamps_hash.hexdigest())
         print(model, backend, language, row, flush=True)
         (results / f"{model}-{backend}-{language}.json").write_text(json.dumps(row))
 
@@ -115,6 +139,7 @@ if __name__ == "__main__":
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--max-batch-size", type=int)
     parser.add_argument("--encoder-batch-size", type=int)
+    parser.add_argument("--timestamp-resolution", type=int, choices=(10, 80))
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
