@@ -128,11 +128,12 @@ The TensorRT benchmark uses the [FLEURS test split](benchmarks/fleurs.py) in all
 | Cohere Transcribe 2 | 32 | 42.10 s | 44.67 s | 1.687% | 2,638× | 13.8 GiB |
 | Cohere Transcribe 2 | 64 | 40.33 s | 42.85 s | 1.682% | 2,750× | 18.9 GiB |
 | Cohere Transcribe 2 (NVFP4) | 64 | 30.13 s | 32.66 s | 1.729% | 3,608× | 15.8 GiB |
+| Cohere Transcribe 2 (NVFP4, 10 ms timestamps) | 64 | 30.12 s | 40.27 s | 1.729% | 2,926× | 16.6 GiB |
 | Cohere Transcribe 2 Nano | 16 | 21.07 s | 23.82 s | 2.407% | 4,947× | 7.6 GiB |
 | Cohere Transcribe 2 Nano (NVFP4) | 16 | 22.26 s | 25.15 s | 2.469% | 4,685× | 6.9 GiB |
 
 - **Model inference** measures TensorRT encoding and decoding after feature extraction.
-- **Waveform to text** measures the pipeline from in-memory waveform to decoded text, including feature extraction and GPU transfers. Both timings exclude audio file loading, engine construction, and one warm-up batch per language.
+- **Waveform to text** measures the pipeline from in-memory waveform to decoded text, including feature extraction and GPU transfers. For the timestamped row, it also includes 10 ms timestamp alignment. Both timings exclude audio file loading, engine construction, and one warm-up batch per language.
 - **CER** is the total character edit distance divided by the total reference character count after Unicode NFKC normalization, case folding, and removal of punctuation and whitespace.
 - **Real-time speed** divides total audio duration by total waveform-to-text time. It measures aggregate batch throughput. VRAM is the highest observation taken after a measured batch.
 
