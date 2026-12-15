@@ -1,10 +1,13 @@
 import argparse
 import json
+from itertools import chain
 from pathlib import Path
 from time import perf_counter
 from typing import Any
 
+import numpy as np
 import torch
+from numpy.typing import NDArray
 from rapidfuzz.distance import Levenshtein
 from transformers import AutoModelForSpeechSeq2Seq
 
@@ -29,43 +32,57 @@ def evaluate(
     engine: Any
     if backend == "transformers":
         engine = AutoModelForSpeechSeq2Seq.from_pretrained(str(path), dtype=torch.float16, local_files_only=True).eval().to("cuda")
+        gpu_features = None
     else:
+        from cohere.backend.features import CudaFeatures
         from cohere.backend.runtime import Transcriber
 
+        gpu_features = CudaFeatures(proc, batch_size)
         engine = Transcriber(
             path,
             batch_size=batch_size,
             max_batch_size=batch_size if max_batch_size is None else max_batch_size,
             encoder_batch_size=encoder_batch_size,
         )
+
+    def prepare(waves: list[NDArray[np.float32]], language: str) -> Any:
+        if gpu_features is not None:
+            return gpu_features.prepare(waves, language)
+        return proc.apply_transcription_request(waves, language=language).to("cuda", dtype=torch.float16)
+
     if batch_size != 16:
         results /= f"batch-{batch_size}"
     results.mkdir(exist_ok=True, parents=True)
     for language in languages:
         items = samples(language, data)
         seconds = sum(len(wave) for wave, _ in items) / 16000
-        elapsed = 0.0
+        elapsed = end_to_end = 0.0
         max_chunks = 0
         peak_used_bytes = 0
         edits = chars = 0
-        for i in range(0, len(items), batch_size):
+        for batch, i in enumerate(chain((0,), range(0, len(items), batch_size))):
             waves, refs = zip(*items[i : i + batch_size])
-            inputs = proc.apply_transcription_request(list(waves), language=language).to("cuda", dtype=torch.float16)
-            max_chunks = max(max_chunks, len(inputs["input_features"]))
-            if i == 0:
-                engine.generate(**inputs)
+            torch.cuda.synchronize()
+            batch_start = perf_counter()
+            inputs = prepare(list(waves), language)
             torch.cuda.synchronize()
             start = perf_counter()
             ids = engine.generate(**inputs)
             torch.cuda.synchronize()
-            elapsed += perf_counter() - start
-            free_bytes, total_bytes = torch.cuda.mem_get_info()
-            peak_used_bytes = max(peak_used_bytes, total_bytes - free_bytes)
+            inference = perf_counter() - start
             texts = proc.decode(
                 ids.cpu(),
                 skip_special_tokens=True,
                 audio_chunk_index=inputs["audio_chunk_index"],
             )
+            duration = perf_counter() - batch_start
+            if batch == 0:
+                continue
+            elapsed += inference
+            end_to_end += duration
+            max_chunks = max(max_chunks, len(inputs["input_features"]))
+            free_bytes, total_bytes = torch.cuda.mem_get_info()
+            peak_used_bytes = max(peak_used_bytes, total_bytes - free_bytes)
             for ref, text in zip(refs, texts, strict=True):
                 edits += Levenshtein.distance(ref, normalize(text))
                 chars += len(ref)
@@ -77,6 +94,7 @@ def evaluate(
             "edits": edits,
             "chars": chars,
             "time": elapsed,
+            "end_to_end_time": end_to_end,
             "max_chunks": max_chunks,
             "peak_used_mib": round(peak_used_bytes / 2**20),
         }

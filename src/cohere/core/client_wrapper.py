@@ -6,6 +6,7 @@ from .file import File
 
 if TYPE_CHECKING:
     from ..audio.transcriptions.types import AudioTranscriptionsCreateResponse
+    from ..backend.features import CudaFeatures
     from ..backend.runtime import Transcriber
 
 Language = str | None
@@ -24,6 +25,7 @@ class SyncClientWrapper:
     def __init__(self) -> None:
         self.lock = Lock()
         self.engine: Transcriber | None = None
+        self.features: CudaFeatures | None = None
         self.model = ""
         self.processor: Any = None
 
@@ -87,6 +89,7 @@ class SyncClientWrapper:
 
         from ..audio.input import read_audio
         from ..audio.transcriptions.types import AudioTranscriptionsCreateResponse
+        from ..backend.features import CudaFeatures
         from ..backend.models import processor, snapshot
         from ..backend.runtime import Transcriber
 
@@ -95,11 +98,15 @@ class SyncClientWrapper:
             if self.engine is None or name != self.model:
                 path = snapshot(model)
                 self.engine = None
-                self.processor = processor(path)
-                self.engine = Transcriber(path)
+                proc = processor(path)
+                engine = Transcriber(path)
+                self.features = CudaFeatures(proc, batch_size=engine.batch_size)
+                self.processor = proc
+                self.engine = engine
                 self.model = name
             waves = [read_audio(file, self.processor.feature_extractor.sampling_rate) for file in files]
-            inputs = self.processor.apply_transcription_request(waves, language=languages, transcript_mode=modes).to("cuda", dtype=torch.float16)
+            assert self.features is not None
+            inputs = self.features.prepare(waves, language=languages, transcript_mode=modes)
             chunks = inputs["audio_chunk_index"]
             ids, logits = self.engine.run(
                 inputs["input_features"],
