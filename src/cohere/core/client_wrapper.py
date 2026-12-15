@@ -95,11 +95,10 @@ class SyncClientWrapper:
         import torch
 
         from ..audio.input import read_audio
-        from ..audio.transcriptions.types import AudioTranscriptionsCreateResponse, TokenLogprobs
+        from ..backend.batching import infer_batches
         from ..backend.features import CudaFeatures
         from ..backend.models import model_name, processor, snapshot
         from ..backend.runtime import Transcriber
-        from ..backend.token_scores import TokenScoreCollector
 
         with self.lock, torch.inference_mode():
             name = model_name(model)
@@ -114,54 +113,8 @@ class SyncClientWrapper:
                 self.model = name
             if isinstance(token_logprobs, int) and token_logprobs > self.engine.vocab:
                 raise ValueError(f"token_logprobs cannot exceed the vocabulary size ({self.engine.vocab})")
-            collector = None if token_logprobs is None else TokenScoreCollector(token_logprobs)
             waves = [read_audio(file, self.processor.feature_extractor.sampling_rate) for file in files]
             assert self.features is not None
-            inputs = self.features.prepare(waves, language=languages, transcript_mode=modes)
-            chunks = inputs["audio_chunk_index"]
-            ids, states = self.engine.run(
-                inputs["input_features"],
-                inputs["attention_mask"],
-                inputs["decoder_input_ids"] if references is None else None,
-                temperature,
-                num_beams,
-                timestamp_resolution,
-                batch_size=batch_size,
-                collector=collector,
+            return infer_batches(
+                self.features, self.engine, waves, languages, modes, name, temperature, num_beams, batch_size, timestamp_resolution, token_logprobs, references
             )
-            ids_cpu = ids.cpu() if ids is not None else None
-            texts = references if ids_cpu is None else self.processor.decode(ids_cpu, skip_special_tokens=True, audio_chunk_index=chunks)
-            assert texts is not None
-            distributions: list[TokenLogprobs | None] = [None] * len(texts)
-            if collector is not None:
-                grouped = [[] for _ in texts]
-                for (sample, _), chunk in zip(chunks, collector.chunks, strict=True):
-                    grouped[sample].append(chunk)
-                revision = self.engine.path.name
-                mode = "full" if token_logprobs == "full" else "top_k"
-                distributions = [TokenLogprobs(mode, name, revision, revision, group) for group in grouped]
-            if timestamp_resolution is None:
-                return [AudioTranscriptionsCreateResponse(text=text, token_logprobs=scores) for text, scores in zip(texts, distributions, strict=True)]
-
-            from ..backend.word_alignment import align_words
-
-            alignment_languages = languages
-            if ids_cpu is not None:
-                texts_for_alignment = self.processor.decode(ids_cpu, skip_special_tokens=True)
-                alignment_languages = [languages[sample] for sample, _ in chunks]
-            else:
-                texts_for_alignment = texts
-            results = align_words(
-                self.processor,
-                self.engine,
-                inputs,
-                states,
-                texts_for_alignment,
-                alignment_languages,
-                timestamp_resolution,
-                reference=ids_cpu is None,
-            )
-            return [
-                AudioTranscriptionsCreateResponse.model_validate({**result, "text": text, "token_logprobs": scores})
-                for text, result, scores in zip(texts, results, distributions, strict=True)
-            ]

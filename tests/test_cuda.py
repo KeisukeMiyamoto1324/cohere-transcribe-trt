@@ -196,3 +196,49 @@ def test_teacher_logprobs_match_full_vocabulary() -> None:
         torch.testing.assert_close(dense.logprobs.gather(1, sparse.top_token_ids.long()), sparse.top_logprobs)
         torch.testing.assert_close(sparse.top_logprobs.exp().sum(1) + sparse.tail_probability, torch.ones(len(sparse.token_ids)))
         torch.testing.assert_close(dense.logprobs.logsumexp(1), torch.zeros(len(dense.token_ids)), atol=1e-6, rtol=0)
+
+
+@torch.inference_mode()
+def test_long_audio_batches_keep_timestamps_and_teacher_tokens() -> None:
+    from io import BytesIO
+
+    import numpy as np
+    import soundfile as sf
+
+    from cohere.backend.features import CudaFeatures
+
+    model = "cohere-transcribe-2.0-nano"
+    fixture = hf_hub_download("CohereLabs/" + model, "tests/audio/en_us-1671__row_000110.wav", revision=REVISIONS[model], token=hub_token())
+    wave = read_audio(Path(fixture).read_bytes(), 16000)
+    long_wave = np.tile(np.concatenate([wave, np.zeros(367, dtype=np.float32)]), 7)
+    buffer = BytesIO()
+    sf.write(buffer, long_wave, 16000, format="WAV", subtype="FLOAT")
+    client = cohere.CohereTranscribe2Client()
+    api = client.audio.transcriptions
+    api.create(model=model, file=Path(fixture).read_bytes())
+    features = client._client_wrapper.features
+    assert features is not None
+    features.extractor.max_audio_clip_s = len(wave) / 16000 + 0.23
+    features.extractor.overlap_chunk_second = 0.17
+    chunks = list(features.split([long_wave, wave]))
+    with patch.object(CudaFeatures, "prepare_chunks", autospec=True, side_effect=CudaFeatures.prepare_chunks) as prepare:
+        long, short = api.create_batch(
+            model=model, files=[buffer.getvalue(), Path(fixture).read_bytes()], language="en", batch_size=2, timestamp_resolution=10, token_logprobs=8
+        )
+    assert len(prepare.call_args_list) > 2
+    assert all(len(call.args[1]) <= 2 for call in prepare.call_args_list)
+    assert long.token_logprobs is not None and short.token_logprobs is not None
+    long_chunks = [chunk for chunk in chunks if chunk.owner == 0]
+    assert len(long.token_logprobs.chunks) == len(long_chunks) > 4
+    assert len(short.token_logprobs.chunks) == 1
+    proc = features.processor
+    decoded = [proc.decode(row.token_ids, skip_special_tokens=True) for row in long.token_logprobs.chunks]
+    assert long.text == " ".join(text for text in decoded if text)
+    assert long.chunks and short.chunks and long.alignment_error is None
+    stamps = [chunk.timestamp for chunk in long.chunks]
+    assert stamps == sorted(stamps)
+    assert stamps[-1][1] > long_chunks[-1].start_sample / 16000
+    assert stamps[-1][1] <= len(long_wave) / 16000 + 0.01
+    forced = api.align(model=model, file=buffer.getvalue(), language="en", text=long.text, timestamp_resolution=80)
+    assert forced.text == long.text and forced.chunks and forced.alignment_error is None
+    assert forced.chunks[-1].timestamp[1] > long_chunks[-1].start_sample / 16000

@@ -36,6 +36,13 @@ class Targets:
         return len(self.columns) - 1
 
 
+@dataclass
+class ChunkAlignmentScores:
+    probabilities: Tensor
+    length: int
+    boundaries: Tensor | None
+
+
 def make_targets(proc: Any, texts: list[str], languages: list[str | None]) -> list[Targets]:
     tokenizer = proc.alignment_tokenizer
     blank = tokenizer.convert_tokens_to_ids(proc.word_start_token)
@@ -139,6 +146,40 @@ def align_across_chunks(proc: Any, target: Targets, scores: list[Tensor], length
     return timed, unaligned, error
 
 
+def chunk_alignment_scores(
+    proc: Any,
+    engine: Transcriber,
+    inputs: TranscriptionInputs,
+    states: dict[str, Tensor],
+    targets: list[Targets],
+    resolution: int,
+) -> list[ChunkAlignmentScores]:
+    mask = inputs["attention_mask"]
+    width = max(len(target.columns) for target in targets)
+    columns = [target.columns + [target.columns[-1]] * (width - len(target.columns)) for target in targets]
+    probabilities, boundaries = engine.alignment_scores(inputs["input_features"], mask, states, torch.tensor(columns, device=mask.device), resolution)
+    lengths = mask.sum(-1).tolist()
+    counts = [-(-length // proc.subsampling_factor) for length in lengths]
+    if boundaries is not None:
+        boundaries = logsigmoid(boundaries.float())
+    return [
+        ChunkAlignmentScores(
+            probabilities[row, : counts[row], : len(target.columns)].contiguous(),
+            length,
+            boundaries[row, :length] if boundaries is not None else None,
+        )
+        for row, (target, length) in enumerate(zip(targets, lengths, strict=True))
+    ]
+
+
+def align_word_chunks(proc: Any, target: Targets, scores: list[ChunkAlignmentScores]) -> Alignment:
+    if len(scores) == 1:
+        score = scores[0]
+        return align_chunk(proc, target, score.probabilities, score.length, score.boundaries)
+    boundaries = [score.boundaries for score in scores if score.boundaries is not None]
+    return align_across_chunks(proc, target, [score.probabilities for score in scores], [score.length for score in scores], boundaries or None)
+
+
 def align_words(
     proc: Any,
     engine: Transcriber,
@@ -153,28 +194,16 @@ def align_words(
     chunks = inputs["audio_chunk_index"]
     groups = list(_rows_by_audio(chunks).values()) if reference else [[row] for row in range(len(chunks))]
     targets = make_targets(proc, texts, languages)
-    mask = inputs["attention_mask"]
-    width = max(len(target.columns) for target in targets)
-    columns = [[0] * width for _ in chunks]
+    row_targets = dict.fromkeys(range(len(chunks)), targets[0])
     for rows, target in zip(groups, targets, strict=True):
         for row in rows:
-            columns[row] = target.columns + [target.columns[-1]] * (width - len(target.columns))
-    probabilities, boundaries = engine.alignment_scores(inputs["input_features"], mask, states, torch.tensor(columns, device=mask.device), resolution)
-    lengths = mask.sum(-1).tolist()
-    counts = [-(-length // proc.subsampling_factor) for length in lengths]
-    mask_cpu = mask.cpu()
-    if boundaries is not None:
-        boundaries = logsigmoid(boundaries.float())
+            row_targets[row] = target
+    scores = chunk_alignment_scores(proc, engine, inputs, states, list(row_targets.values()), resolution)
+    mask_cpu = inputs["attention_mask"].cpu()
     aligned = []
     for rows, target in zip(groups, targets, strict=True):
-        scores = [probabilities[row, : counts[row], : len(target.columns)].contiguous() for row in rows]
-        limits = [lengths[row] for row in rows]
-        bounds = [boundaries[row, : lengths[row]] for row in rows] if boundaries is not None else None
-        if len(rows) == 1:
-            aligned.append(align_chunk(proc, target, scores[0], limits[0], bounds[0] if bounds is not None else None))
-        else:
-            aligned.append(align_across_chunks(proc, target, scores, limits, bounds))
+        aligned.append(align_word_chunks(proc, target, [scores[row] for row in rows]))
     if reference:
-        alignment_mask = torch.nn.utils.rnn.pad_sequence([torch.cat([mask_cpu[row, : lengths[row]] for row in rows]) for rows in groups], batch_first=True)
+        alignment_mask = torch.nn.utils.rnn.pad_sequence([torch.cat([mask_cpu[row, : scores[row].length] for row in rows]) for rows in groups], batch_first=True)
         return proc._audio_outputs(texts, languages, aligned, alignment_mask, None)
     return proc._audio_outputs(texts, languages, aligned, mask_cpu, chunks)

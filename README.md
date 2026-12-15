@@ -44,6 +44,8 @@ for result in results:
 
 The default `transcript_mode="verbatim"` retains fillers and repetitions. Use `"clean"` to remove them. The default decoder batch size is 16. Larger sizes require more GPU memory and a new TensorRT engine on first use.
 
+Long recordings are split automatically near quiet points. The client keeps only a limited number of chunks ready for inference, returns one result per input file, and reports timestamps on the original recording's timeline.
+
 ## Word timestamps
 
 ```python

@@ -1,4 +1,6 @@
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from itertools import islice
 from typing import Any, TypedDict
 
 import numpy as np
@@ -13,6 +15,14 @@ class TranscriptionInputs(TypedDict):
     attention_mask: Tensor
     decoder_input_ids: Tensor
     audio_chunk_index: list[tuple[int, int | None]]
+
+
+@dataclass(frozen=True)
+class AudioChunk:
+    owner: int
+    index: int | None
+    start_sample: int
+    waveform: NDArray[np.float32]
 
 
 class CudaFeatures:
@@ -31,36 +41,51 @@ class CudaFeatures:
         language: str | list[str | None] | None,
         transcript_mode: str | Sequence[str] = "verbatim",
     ) -> TranscriptionInputs:
+        return self.prepare_chunks(list(self.split(waves)), self.prompts(waves, language, transcript_mode))
+
+    def prompts(self, waves: Sequence[NDArray[np.float32]], language: str | list[str | None] | None, transcript_mode: str | Sequence[str]) -> Tensor:
         proc = self.processor
         prompts = proc.apply_transcription_request(waves, language=language, transcript_mode=transcript_mode, tokenize=False)
         tokens = proc.tokenizer(prompts, **proc.text_kwargs).input_ids
-        prompts_ids = torch.cat((torch.full_like(tokens[:, :1], proc.decoder_start_token_id), tokens), dim=1)
+        return torch.cat((torch.full_like(tokens[:, :1], proc.decoder_start_token_id), tokens), dim=1)
 
-        chunks, chunk_index = self.split(waves)
+    def prepare_chunks(self, audio: list[AudioChunk], prompts: Tensor) -> TranscriptionInputs:
+        chunks = [chunk.waveform for chunk in audio]
+        chunk_index = [(chunk.owner, chunk.index) for chunk in audio]
         width = max(map(len, chunks))
         batches = [self.extract(chunks[start : start + self.batch_size], width) for start in range(0, len(chunks), self.batch_size)]
         features, masks = zip(*batches, strict=True)
         return {
             "input_features": features[0] if len(features) == 1 else torch.cat(features),
             "attention_mask": masks[0] if len(masks) == 1 else torch.cat(masks),
-            "decoder_input_ids": prompts_ids[[owner for owner, _ in chunk_index]].to(self.device),
+            "decoder_input_ids": prompts[[owner for owner, _ in chunk_index]].to(self.device),
             "audio_chunk_index": chunk_index,
         }
 
-    def split(self, waves: Sequence[NDArray[np.float32]]) -> tuple[list[NDArray[np.float32]], list[tuple[int, int | None]]]:
+    def split(self, waves: Sequence[NDArray[np.float32]]) -> Iterator[AudioChunk]:
         extractor = self.extractor
-        threshold = max(0.0, extractor.max_audio_clip_s - extractor.overlap_chunk_second)
-        chunks = []
-        index = []
+        limit = max(1, round(extractor.max_audio_clip_s * extractor.sampling_rate))
+        search = max(1, round(extractor.overlap_chunk_second * extractor.sampling_rate))
         for owner, wave in enumerate(waves):
-            if len(wave) / extractor.sampling_rate <= threshold:
-                chunks.append(wave)
-                index.append((owner, None))
+            if len(wave) <= limit:
+                yield AudioChunk(owner, None, 0, wave)
                 continue
-            parts = extractor._split_audio_chunks_energy(torch.from_numpy(wave))
-            chunks.extend(part.numpy() for part in parts)
-            index.extend((owner, chunk) for chunk in range(len(parts)))
-        return chunks, index
+            waveform = torch.from_numpy(wave)
+            start = index = 0
+            while start + limit < len(wave):
+                end = extractor._find_split_point_energy(waveform, max(start, start + limit - search), start + limit)
+                end = max(start + 1, end)
+                yield AudioChunk(owner, index, start, wave[start:end])
+                start, index = end, index + 1
+            yield AudioChunk(owner, index, start, wave[start:])
+
+    def batches(self, waves: Sequence[NDArray[np.float32]], size: int) -> Iterator[list[AudioChunk]]:
+        chunks = self.split(waves)
+        while window := list(islice(chunks, 2 * size)):
+            if len(window) > size:
+                window.sort(key=lambda chunk: len(chunk.waveform))
+            for start in range(0, len(window), size):
+                yield window[start : start + size]
 
     def extract(self, chunks: Sequence[NDArray[np.float32]], width: int) -> tuple[Tensor, Tensor]:
         extractor = self.extractor
