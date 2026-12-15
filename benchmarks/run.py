@@ -12,7 +12,10 @@ from numpy.typing import NDArray
 from rapidfuzz.distance import Levenshtein
 from transformers import AutoModelForSpeechSeq2Seq
 
+from cohere.backend.features import CudaFeatures
 from cohere.backend.models import NVFP4_REVISIONS, REVISIONS, model_name, processor, snapshot
+from cohere.backend.runtime import Transcriber
+from cohere.backend.word_alignment import align_words
 
 from .fleurs import SUBSETS, normalize, samples
 
@@ -41,9 +44,6 @@ def evaluate(
         engine = AutoModelForSpeechSeq2Seq.from_pretrained(str(path), dtype=torch.float16, local_files_only=True).eval().to("cuda")
         gpu_features = None
     else:
-        from cohere.backend.features import CudaFeatures
-        from cohere.backend.runtime import Transcriber
-
         gpu_features = CudaFeatures(proc, batch_size)
         engine = Transcriber(
             path,
@@ -61,7 +61,6 @@ def evaluate(
         results /= f"batch-{batch_size}"
     if timestamp_resolution is not None:
         results /= f"timestamps-{timestamp_resolution}ms"
-        from cohere.backend.word_alignment import align_words
     results.mkdir(exist_ok=True, parents=True)
     for language in languages:
         items = samples(language, data)

@@ -4,7 +4,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from itertools import accumulate
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import torch
@@ -15,9 +15,7 @@ from ..audio.transcriptions.types import AudioTranscriptionsCreateResponse, Toke
 from .features import AudioChunk, CudaFeatures
 from .runtime import Transcriber
 from .token_scores import ScoreChunk, TokenScoreCollector
-
-if TYPE_CHECKING:
-    from .word_alignment import Alignment, ChunkAlignmentScores, Targets
+from .word_alignment import Alignment, ChunkAlignmentScores, Targets, align_word_chunks, chunk_alignment_scores, make_targets
 
 
 @dataclass
@@ -45,8 +43,6 @@ def render_alignment(alignments: list[tuple[float, "Alignment"]]) -> dict[str, A
 
 
 def align_reference(proc: Any, target: "Targets", rows: list[ChunkResult], rate: int) -> "Alignment":
-    from .word_alignment import align_word_chunks
-
     scores = [row.reference_scores for row in rows]
     assert all(score is not None for score in scores)
     scores = [score for score in scores if score is not None]
@@ -83,8 +79,6 @@ def prefetch_batches(batches: Iterator[list[AudioChunk]]) -> Iterator[list[Audio
 
 @torch.inference_mode()
 def finish_alignments(proc: Any, rows: list[ChunkResult], targets: list["Targets"], scores: list["ChunkAlignmentScores"]) -> None:
-    from .word_alignment import align_word_chunks
-
     for row, target, score in zip(rows, targets, scores, strict=True):
         row.alignment = align_word_chunks(proc, target, [score])
 
@@ -110,8 +104,6 @@ def infer_batches(
     collected: list[list[ChunkResult]] = [[] for _ in languages]
     reference_targets = None
     if resolution is not None and references is not None:
-        from .word_alignment import make_targets
-
         reference_targets = make_targets(proc, references, languages)
 
     with ExitStack() as resources:
@@ -140,8 +132,6 @@ def infer_batches(
             tokens = collector.chunks if collector is not None else [None] * len(batch)
             rows = [ChunkResult(chunk.owner, chunk.index, chunk.start_sample, row_ids, score) for chunk, row_ids, score in zip(batch, ids_cpu, tokens, strict=True)]
             if resolution is not None:
-                from .word_alignment import chunk_alignment_scores, make_targets
-
                 targets = (
                     make_targets(proc, proc.decode(ids_cpu, skip_special_tokens=True), [languages[chunk.owner] for chunk in batch])
                     if reference_targets is None

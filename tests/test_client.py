@@ -8,6 +8,7 @@ import soundfile as sf
 import cohere
 from cohere.audio.input import read_audio
 from cohere.audio.transcriptions.types import AudioTranscriptionsCreateResponse
+from cohere.audio.transcriptions.types.audio_transcriptions_create_response import WordTimestamp
 from cohere.core.client_wrapper import SyncClientWrapper
 
 
@@ -65,8 +66,6 @@ def test_stereo_resampling() -> None:
 
 
 def test_alignment_response() -> None:
-    from cohere.audio.transcriptions.types.audio_transcriptions_create_response import WordTimestamp
-
     api = cohere.CohereTranscribe2Client().audio.transcriptions
     aligned = AudioTranscriptionsCreateResponse(text="a", chunks=[WordTimestamp(text="a", timestamp=(0.0, 0.08))])
     with patch.object(SyncClientWrapper, "align", return_value=[aligned]) as mock:

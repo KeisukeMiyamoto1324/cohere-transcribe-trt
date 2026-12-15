@@ -1,10 +1,13 @@
 import gc
 import socket
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import numpy as np
 import pytest
+import soundfile as sf
 import torch
 from huggingface_hub import constants, hf_hub_download
 from rapidfuzz.distance import Levenshtein
@@ -13,7 +16,9 @@ from transformers import AutoModelForSpeechSeq2Seq
 import cohere
 from benchmarks.fleurs import normalize
 from cohere.audio.input import read_audio
+from cohere.audio.transcriptions.types import FullTokenLogprobsChunk, TopTokenLogprobsChunk
 from cohere.backend.engine import cached_plan
+from cohere.backend.features import CudaFeatures
 from cohere.backend.models import NVFP4_REVISIONS, REVISIONS, hub_token, processor, snapshot
 from cohere.backend.runtime import Transcriber
 
@@ -121,11 +126,6 @@ def test_transcription(model: str, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @torch.inference_mode()
 def test_chunked_audio_and_large_batch() -> None:
-    from io import BytesIO
-
-    import numpy as np
-    import soundfile as sf
-
     model = "cohere-transcribe-2.0-nano"
     snapshot(model)
     data = Path(
@@ -166,8 +166,6 @@ def test_chunked_audio_and_large_batch() -> None:
 
 @torch.inference_mode()
 def test_teacher_logprobs_match_full_vocabulary() -> None:
-    from cohere.audio.transcriptions.types import FullTokenLogprobsChunk, TopTokenLogprobsChunk
-
     if torch.cuda.get_device_capability()[0] < 10:
         pytest.skip("NVFP4 requires NVIDIA Blackwell")
 
@@ -200,13 +198,6 @@ def test_teacher_logprobs_match_full_vocabulary() -> None:
 
 @torch.inference_mode()
 def test_long_audio_batches_keep_timestamps_and_teacher_tokens() -> None:
-    from io import BytesIO
-
-    import numpy as np
-    import soundfile as sf
-
-    from cohere.backend.features import CudaFeatures
-
     model = "cohere-transcribe-2.0-nano"
     fixture = hf_hub_download("CohereLabs/" + model, "tests/audio/en_us-1671__row_000110.wav", revision=REVISIONS[model], token=hub_token())
     wave = read_audio(Path(fixture).read_bytes(), 16000)

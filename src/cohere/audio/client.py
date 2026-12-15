@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import typing
-
 from ..core.client_wrapper import SyncClientWrapper
-
-if typing.TYPE_CHECKING:
-    from .transcriptions.client import TranscriptionsClient
+from .transcriptions.client import TranscriptionsClient
 
 
 class AudioClient:
@@ -18,7 +14,5 @@ class AudioClient:
     @property
     def transcriptions(self) -> TranscriptionsClient:
         if self._transcriptions is None:
-            from .transcriptions.client import TranscriptionsClient
-
             self._transcriptions = TranscriptionsClient(client_wrapper=self._client_wrapper)
         return self._transcriptions

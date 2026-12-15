@@ -1,14 +1,17 @@
 from collections.abc import Sequence
 from contextlib import closing
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
+import torch
+
+from ..audio.input import prefetch_audio
+from ..audio.transcriptions.types import AudioTranscriptionsCreateResponse, TokenLogprobsOption
+from ..backend.batching import infer_batches
+from ..backend.features import CudaFeatures
+from ..backend.models import model_name, processor, snapshot
+from ..backend.runtime import Transcriber
 from .file import File
-
-if TYPE_CHECKING:
-    from ..audio.transcriptions.types import AudioTranscriptionsCreateResponse, TokenLogprobsOption
-    from ..backend.features import CudaFeatures
-    from ..backend.runtime import Transcriber
 
 Language = str | None
 TranscriptMode = Literal["verbatim", "clean"]
@@ -93,14 +96,6 @@ class SyncClientWrapper:
             raise ValueError("Beam search requires temperature=0")
         languages = normalize_languages(language, len(files))
         modes = transcript_mode if isinstance(transcript_mode, str) else list(transcript_mode)
-        import torch
-
-        from ..audio.input import prefetch_audio
-        from ..backend.batching import infer_batches
-        from ..backend.features import CudaFeatures
-        from ..backend.models import model_name, processor, snapshot
-        from ..backend.runtime import Transcriber
-
         with self.lock, torch.inference_mode():
             name = model_name(model)
             if self.engine is None or name != self.model:

@@ -1,8 +1,10 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from torch import Tensor as TorchTensor
+
 if TYPE_CHECKING:
-    from torch import Tensor
+    Tensor = TorchTensor
 else:
     Tensor = Any
 
