@@ -75,3 +75,39 @@ print(result.unaligned_words, result.alignment_error)
 ```
 
 Additional examples for decoding and batch processing are available in [examples](examples/).
+
+## Benchmarks
+
+The TensorRT benchmark uses the [FLEURS test split](benchmarks/fleurs.py) in all 14 supported languages. Each run processes 9,911 mono recordings at 16 kHz, totaling 32.73 hours of audio. Within each language, recordings are sorted by duration and processed with GPU feature extraction, FP16 TensorRT inference, and greedy decoding in verbatim mode.
+
+| Model | Batch size | Model inference | Waveform to text | CER ↓ | Real-time speed | Max observed VRAM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cohere Transcribe 2 | 16 | 52.53 s | 55.36 s | 1.686% | 2,128× | 11.0 GiB |
+| Cohere Transcribe 2 | 32 | 42.10 s | 44.67 s | 1.687% | 2,638× | 13.8 GiB |
+| Cohere Transcribe 2 | 64 | 40.33 s | 42.85 s | 1.682% | 2,750× | 18.9 GiB |
+| Cohere Transcribe 2 Nano | 16 | 21.07 s | 23.82 s | 2.407% | 4,947× | 7.6 GiB |
+
+- **Model inference** measures TensorRT encoding and decoding after feature extraction.
+- **Waveform to text** measures the pipeline from in-memory waveform to decoded text, including feature extraction and GPU transfers. Both timings exclude audio file loading, engine construction, and one warm-up batch per language.
+- **CER** is the total character edit distance divided by the total reference character count after Unicode NFKC normalization, case folding, and removal of punctuation and whitespace.
+- **Real-time speed** divides total audio duration by total waveform-to-text time. It measures aggregate batch throughput. VRAM is the highest observation taken after a measured batch.
+
+### Test environment
+
+- NVIDIA GeForce RTX 5090 with 32 GB VRAM and NVIDIA driver 615.71.09
+- AMD Ryzen 9 5900X on Ubuntu 24.04.5 LTS
+- Python 3.12.16, PyTorch 2.15.0 with CUDA 13.2, and TensorRT 11.5.0.63
+
+### Reproduce the results
+
+From the repository root, install the benchmark dependencies and set `HF_TOKEN` in `.env` as described above.
+
+```bash
+python -m pip install -e ".[benchmark]"
+for size in 16 32 64; do
+    python -m benchmarks.run cohere-transcribe-2.0 tensorrt --batch-size "$size"
+done
+python -m benchmarks.run cohere-transcribe-2.0-nano tensorrt --batch-size 16
+```
+
+The runner writes one JSON file per language under `benchmarks/results/`, with separate subdirectories for batch sizes 32 and 64. See the [batch-16 comparison CSV](benchmarks/gpu-features-batch-16.csv) for per-language results against fast-gpu-asr.
