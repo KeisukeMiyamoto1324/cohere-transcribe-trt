@@ -162,3 +162,37 @@ def test_chunked_audio_and_large_batch() -> None:
     assert len(results) == 33
     assert results[0].text and results[0].text == results[31].text
     assert len(results[32].text) > len(results[0].text)
+
+
+@torch.inference_mode()
+def test_teacher_logprobs_match_full_vocabulary() -> None:
+    from cohere.audio.transcriptions.types import FullTokenLogprobsChunk, TopTokenLogprobsChunk
+
+    if torch.cuda.get_device_capability()[0] < 10:
+        pytest.skip("NVFP4 requires NVIDIA Blackwell")
+
+    base = "cohere-transcribe-2.0-nano"
+    model = base + "-NVFP4"
+    audio = [
+        Path(hf_hub_download("CohereLabs/" + base, "tests/audio/" + name, revision=REVISIONS[base], token=hub_token())).read_bytes()
+        for name in ("en_us-1671__row_000110.wav", "en_us-1852__row_000300.wav")
+    ]
+    api = cohere.CohereTranscribe2Client().audio.transcriptions
+    plain = api.create_batch(model=model, files=audio, language="en")
+    top = api.create_batch(model=model, files=audio, language="en", token_logprobs=16, timestamp_resolution=80)
+    full = api.create_batch(model=model, files=audio, language="en", token_logprobs="full")
+    for a, b, c in zip(plain, top, full, strict=True):
+        assert a.text == b.text == c.text and b.chunks
+        assert a.token_logprobs is None and b.token_logprobs is not None and c.token_logprobs is not None
+        assert b.token_logprobs.model_revision == NVFP4_REVISIONS[model]
+        assert b.token_logprobs.mode == "top_k" and c.token_logprobs.mode == "full"
+        sparse, dense = b.token_logprobs.chunks[0], c.token_logprobs.chunks[0]
+        assert isinstance(sparse, TopTokenLogprobsChunk) and isinstance(dense, FullTokenLogprobsChunk)
+        assert sparse.token_ids.device.type == "cpu" and sparse.token_ids.dtype == torch.int32
+        assert dense.logprobs.dtype == torch.float32
+        torch.testing.assert_close(sparse.prompt_token_ids, dense.prompt_token_ids)
+        torch.testing.assert_close(sparse.token_ids, dense.token_ids)
+        torch.testing.assert_close(dense.logprobs.gather(1, dense.token_ids[:, None].long()).flatten(), sparse.token_logprobs)
+        torch.testing.assert_close(dense.logprobs.gather(1, sparse.top_token_ids.long()), sparse.top_logprobs)
+        torch.testing.assert_close(sparse.top_logprobs.exp().sum(1) + sparse.tail_probability, torch.ones(len(sparse.token_ids)))
+        torch.testing.assert_close(dense.logprobs.logsumexp(1), torch.zeros(len(dense.token_ids)), atol=1e-6, rtol=0)

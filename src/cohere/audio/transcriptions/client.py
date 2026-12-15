@@ -2,7 +2,7 @@ from collections.abc import Sequence
 
 from ... import core
 from ...core.client_wrapper import Language, SyncClientWrapper, TimestampResolution, TranscriptMode
-from .types import AudioTranscriptionsCreateResponse
+from .types import AudioTranscriptionsCreateResponse, TokenLogprobsOption
 
 
 class TranscriptionsClient:
@@ -19,6 +19,7 @@ class TranscriptionsClient:
         transcript_mode: TranscriptMode = "verbatim",
         timestamp_resolution: TimestampResolution | None = None,
         num_beams: int = 1,
+        token_logprobs: TokenLogprobsOption | None = None,
     ) -> AudioTranscriptionsCreateResponse:
         return self.create_batch(
             model=model,
@@ -28,6 +29,7 @@ class TranscriptionsClient:
             transcript_mode=transcript_mode,
             timestamp_resolution=timestamp_resolution,
             num_beams=num_beams,
+            token_logprobs=token_logprobs,
         )[0]
 
     def create_batch(
@@ -41,6 +43,7 @@ class TranscriptionsClient:
         timestamp_resolution: TimestampResolution | None = None,
         num_beams: int = 1,
         batch_size: int | None = None,
+        token_logprobs: TokenLogprobsOption | None = None,
     ) -> list[AudioTranscriptionsCreateResponse]:
         return self._client_wrapper.transcribe(
             model=model,
@@ -51,6 +54,7 @@ class TranscriptionsClient:
             timestamp_resolution=timestamp_resolution,
             num_beams=num_beams,
             batch_size=batch_size,
+            token_logprobs=token_logprobs,
         )
 
     def align(

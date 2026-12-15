@@ -8,6 +8,7 @@ from .alignment import BOUNDARY_LOGITS, BOUNDARY_STATES, TIMESTAMP_LOGITS, TIMES
 from .beam import BeamSearch
 from .engine import Engine
 from .network import CACHE, DEFAULT_BATCH_SIZE, FRAMES
+from .token_scores import ScoreBuffer, TokenScoreCollector
 
 
 def rotary_tables(dim: int, theta: float, length: int) -> tuple[Tensor, Tensor]:
@@ -43,6 +44,7 @@ class Transcriber:
         self.eos = config["eos_token_id"]
         enc = config["encoder_config"]
         dec = config["decoder_config"]
+        self.vocab = dec["vocab_size"]
         self.factor = enc["subsampling_factor"]
         self.layers = dec["num_hidden_layers"]
         self.kv = dec["num_key_value_heads"]
@@ -133,7 +135,7 @@ class Transcriber:
         ]
         return {name: torch.cat([part[name] for part in encoded]) for name in encoded[0]}
 
-    def decode(self, audio: dict[str, Tensor], prompt: Tensor, temperature: float, num_beams: int = 1) -> Tensor:
+    def decode(self, audio: dict[str, Tensor], prompt: Tensor, temperature: float, num_beams: int = 1, collector: TokenScoreCollector | None = None) -> Tensor:
         assert self.decoder is not None
         if num_beams > 1:
             prompt = prompt.repeat_interleave(num_beams, dim=0)
@@ -141,7 +143,11 @@ class Transcriber:
         batch, start = prompt.shape
         ids = torch.full((batch, self.limit), self.pad, device="cuda", dtype=torch.int32)
         ids[:, :start] = prompt
+        first = max(start - 1, 0)
+        scores_out = None if collector is None else ScoreBuffer(prompt, self.vocab, first, self.limit - start, collector.option)
         if start == self.limit:
+            if collector is not None and scores_out is not None:
+                collector.chunks.extend(scores_out.finish(ids, prompt, self.eos, 0))
             return ids[::num_beams]
         beam = BeamSearch(ids, num_beams, self.eos, start) if num_beams > 1 else None
         finished = torch.zeros(batch, device="cuda", dtype=torch.bool)
@@ -156,7 +162,6 @@ class Transcriber:
         for i in range(self.layers):
             inputs[f"past_k_{i}"] = cache[2 * i]
             inputs[f"past_v_{i}"] = cache[2 * i + 1]
-        first = max(start - 1, 0)
         prefill_logits = None
         if start > 1:
             prefill = dict(inputs, tokens=ids[:, :start].contiguous(), positions=self.indices[:start].expand(batch, -1).contiguous())
@@ -168,19 +173,23 @@ class Transcriber:
         warmup = first + int(prefill_logits is not None)
         position.fill_(first)
         for pos in range(first, self.limit - 1):
-            if graph is not None and beam is None and not temperature:
+            if (graph is not None or scores_out is not None) and beam is None and not temperature:
                 if pos == first and prefill_logits is not None:
-                    self.advance_greedy(prefill_logits, ids, position, finished)
-                elif pos == warmup:
-                    self.greedy_step(tokens, logits, ids, position, finished)
+                    self.advance_greedy(prefill_logits, ids, position, finished, scores_out)
+                elif graph is None or pos == warmup:
+                    self.greedy_step(tokens, logits, ids, position, finished, scores_out)
                 else:
                     if pos == warmup + 1:
                         graph.capture_begin()
-                        self.greedy_step(tokens, logits, ids, position, finished)
+                        self.greedy_step(tokens, logits, ids, position, finished, scores_out)
                         graph.capture_end()
                     graph.replay()
+                steps = pos - first + 1
+                if scores_out is not None and steps % scores_out.capacity == 0:
+                    scores_out.flush(steps)
                 if (pos + 2) % 4 == 0 and finished.all().item():
-                    return ids[:, : pos + 2]
+                    ids = ids[:, : pos + 2]
+                    break
                 continue
             if pos == first and prefill_logits is not None:
                 scores = prefill_logits
@@ -208,16 +217,20 @@ class Transcriber:
             finished.logical_or_(token == self.eos)
             if (pos + 2) % 4 == 0 and finished.all().item():
                 return ids[:, : pos + 2]
+        if collector is not None and scores_out is not None:
+            collector.chunks.extend(scores_out.finish(ids, prompt, self.eos, ids.shape[1] - start))
         return ids if beam is None else beam.result(ids, self.limit)
 
-    def greedy_step(self, tokens: Tensor, logits: Tensor, ids: Tensor, position: Tensor, finished: Tensor) -> None:
+    def greedy_step(self, tokens: Tensor, logits: Tensor, ids: Tensor, position: Tensor, finished: Tensor, scores: ScoreBuffer | None = None) -> None:
         assert self.decoder is not None
         tokens.copy_(ids.index_select(1, position[:1].long()))
         self.decoder.execute(self.stream.cuda_stream)
-        self.advance_greedy(logits, ids, position, finished)
+        self.advance_greedy(logits, ids, position, finished, scores)
 
-    def advance_greedy(self, logits: Tensor, ids: Tensor, position: Tensor, finished: Tensor) -> None:
+    def advance_greedy(self, logits: Tensor, ids: Tensor, position: Tensor, finished: Tensor, scores: ScoreBuffer | None = None) -> None:
         token = logits.argmax(-1)
+        if scores is not None:
+            scores.record(logits, token, position)
         index = (position.long() + 1)[:, None]
         ids.scatter_(1, index, token.masked_fill(finished, self.pad).to(torch.int32)[:, None])
         finished.logical_or_(token == self.eos)
@@ -248,6 +261,7 @@ class Transcriber:
         timestamp_resolution: int | None = None,
         *,
         batch_size: int | None = None,
+        collector: TokenScoreCollector | None = None,
     ) -> tuple[Tensor | None, dict[str, Tensor]]:
         size = self.batch_size if batch_size is None else batch_size
         if not 1 <= num_beams <= size:
@@ -272,7 +286,7 @@ class Transcriber:
                     for name in (TIMESTAMP_STATES, BOUNDARY_STATES):
                         timestamps.setdefault(name, []).append(audio.pop(name))
                 if prompt is not None:
-                    parts.append(self.decode(audio, prompt[rows], temperature, num_beams))
+                    parts.append(self.decode(audio, prompt[rows], temperature, num_beams, collector))
             result = None
             if parts:
                 width = max(part.shape[1] for part in parts)

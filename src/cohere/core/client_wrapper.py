@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from .file import File
 
 if TYPE_CHECKING:
-    from ..audio.transcriptions.types import AudioTranscriptionsCreateResponse
+    from ..audio.transcriptions.types import AudioTranscriptionsCreateResponse, TokenLogprobsOption
     from ..backend.features import CudaFeatures
     from ..backend.runtime import Transcriber
 
@@ -39,11 +39,17 @@ class SyncClientWrapper:
         timestamp_resolution: TimestampResolution | None,
         num_beams: int,
         batch_size: int | None = None,
+        token_logprobs: "TokenLogprobsOption | None" = None,
     ) -> list["AudioTranscriptionsCreateResponse"]:
         value = 0.0 if temperature is None else temperature
         if not 0 <= value <= 1:
             raise ValueError("Temperature must be between 0 and 1")
-        return self._infer(model, language, files, value, transcript_mode, timestamp_resolution, num_beams, None, batch_size)
+        if token_logprobs is not None:
+            if token_logprobs != "full" and (type(token_logprobs) is not int or token_logprobs < 1):
+                raise ValueError('token_logprobs must be a positive integer or "full"')
+            if num_beams != 1 or value:
+                raise ValueError("token_logprobs requires num_beams=1 and temperature=0")
+        return self._infer(model, language, files, value, transcript_mode, timestamp_resolution, num_beams, None, batch_size, token_logprobs)
 
     def align(
         self,
@@ -70,6 +76,7 @@ class SyncClientWrapper:
         num_beams: int,
         references: list[str] | None,
         batch_size: int | None,
+        token_logprobs: "TokenLogprobsOption | None" = None,
     ) -> list["AudioTranscriptionsCreateResponse"]:
         if not files:
             raise ValueError("Provide at least one audio file")
@@ -88,10 +95,11 @@ class SyncClientWrapper:
         import torch
 
         from ..audio.input import read_audio
-        from ..audio.transcriptions.types import AudioTranscriptionsCreateResponse
+        from ..audio.transcriptions.types import AudioTranscriptionsCreateResponse, TokenLogprobs
         from ..backend.features import CudaFeatures
         from ..backend.models import model_name, processor, snapshot
         from ..backend.runtime import Transcriber
+        from ..backend.token_scores import TokenScoreCollector
 
         with self.lock, torch.inference_mode():
             name = model_name(model)
@@ -104,6 +112,9 @@ class SyncClientWrapper:
                 self.processor = proc
                 self.engine = engine
                 self.model = name
+            if isinstance(token_logprobs, int) and token_logprobs > self.engine.vocab:
+                raise ValueError(f"token_logprobs cannot exceed the vocabulary size ({self.engine.vocab})")
+            collector = None if token_logprobs is None else TokenScoreCollector(token_logprobs)
             waves = [read_audio(file, self.processor.feature_extractor.sampling_rate) for file in files]
             assert self.features is not None
             inputs = self.features.prepare(waves, language=languages, transcript_mode=modes)
@@ -116,12 +127,21 @@ class SyncClientWrapper:
                 num_beams,
                 timestamp_resolution,
                 batch_size=batch_size,
+                collector=collector,
             )
             ids_cpu = ids.cpu() if ids is not None else None
             texts = references if ids_cpu is None else self.processor.decode(ids_cpu, skip_special_tokens=True, audio_chunk_index=chunks)
             assert texts is not None
+            distributions: list[TokenLogprobs | None] = [None] * len(texts)
+            if collector is not None:
+                grouped = [[] for _ in texts]
+                for (sample, _), chunk in zip(chunks, collector.chunks, strict=True):
+                    grouped[sample].append(chunk)
+                revision = self.engine.path.name
+                mode = "full" if token_logprobs == "full" else "top_k"
+                distributions = [TokenLogprobs(mode, name, revision, revision, group) for group in grouped]
             if timestamp_resolution is None:
-                return [AudioTranscriptionsCreateResponse(text=text) for text in texts]
+                return [AudioTranscriptionsCreateResponse(text=text, token_logprobs=scores) for text, scores in zip(texts, distributions, strict=True)]
 
             from ..backend.word_alignment import align_words
 
@@ -141,4 +161,7 @@ class SyncClientWrapper:
                 timestamp_resolution,
                 reference=ids_cpu is None,
             )
-            return [AudioTranscriptionsCreateResponse.model_validate({**result, "text": text}) for text, result in zip(texts, results, strict=True)]
+            return [
+                AudioTranscriptionsCreateResponse.model_validate({**result, "text": text, "token_logprobs": scores})
+                for text, result, scores in zip(texts, results, distributions, strict=True)
+            ]

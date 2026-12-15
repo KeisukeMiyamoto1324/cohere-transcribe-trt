@@ -17,7 +17,9 @@ def test_local_create() -> None:
     audio = BytesIO(b"audio")
     with patch.object(SyncClientWrapper, "transcribe", return_value=[AudioTranscriptionsCreateResponse(text="hello")]) as mock:
         response = api.create(model="m", file=audio, language="en", temperature=0, transcript_mode="clean", timestamp_resolution=80, num_beams=2)
-        mock.assert_called_once_with(model="m", language="en", files=[audio], temperature=0, transcript_mode="clean", timestamp_resolution=80, num_beams=2, batch_size=None)
+        mock.assert_called_once_with(
+            model="m", language="en", files=[audio], temperature=0, transcript_mode="clean", timestamp_resolution=80, num_beams=2, batch_size=None, token_logprobs=None
+        )
         assert isinstance(response, AudioTranscriptionsCreateResponse)
         assert response.model_dump() == {"text": "hello"}
 
@@ -27,7 +29,15 @@ def test_create_batch() -> None:
     with patch.object(SyncClientWrapper, "transcribe", side_effect=[[AudioTranscriptionsCreateResponse(text=value) for value in row] for row in (["a", "b"], ["c"])]) as mock:
         batch = api.create_batch(model="m", language="auto", files=[b"one", b"two"], batch_size=32)
         mock.assert_called_once_with(
-            model="m", language="auto", files=[b"one", b"two"], temperature=None, transcript_mode="verbatim", timestamp_resolution=None, num_beams=1, batch_size=32
+            model="m",
+            language="auto",
+            files=[b"one", b"two"],
+            temperature=None,
+            transcript_mode="verbatim",
+            timestamp_resolution=None,
+            num_beams=1,
+            batch_size=32,
+            token_logprobs=None,
         )
         assert [x.text for x in batch] == ["a", "b"]
         single = api.create(model="m", language="en", file=b"three")

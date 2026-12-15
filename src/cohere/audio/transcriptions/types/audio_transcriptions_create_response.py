@@ -1,5 +1,7 @@
 import pydantic
 
+from .token_logprobs import TokenLogprobs
+
 
 class WordTimestamp(pydantic.BaseModel):
     text: str
@@ -20,4 +22,5 @@ class AudioTranscriptionsCreateResponse(pydantic.BaseModel):
     chunks: list[WordTimestamp] | None = pydantic.Field(default=None, exclude_if=omit_none)
     unaligned_words: list[UnalignedWord] | None = pydantic.Field(default=None, exclude_if=omit_none)
     alignment_error: str | None = pydantic.Field(default=None, exclude_if=omit_none)
+    token_logprobs: TokenLogprobs | None = pydantic.Field(default=None, exclude_if=omit_none)
     model_config = pydantic.ConfigDict(extra="allow")

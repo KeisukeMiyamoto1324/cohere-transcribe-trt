@@ -76,6 +76,27 @@ print(result.unaligned_words, result.alignment_error)
 
 Additional examples for decoding and batch processing are available in [examples](examples/).
 
+## Token probe
+
+```python
+result = client.audio.transcriptions.create(
+    model="cohere-transcribe-2.0",
+    file="speech.wav",
+    language="en",
+    token_logprobs=64,
+)
+
+teacher = result.token_logprobs
+chunk = teacher.chunks[0]
+print(chunk.token_ids, chunk.top_token_ids, chunk.top_logprobs)
+```
+
+Pass a positive integer for the top candidates at each step, or `token_logprobs="full"` for `chunk.logprobs` over the full vocabulary. This option also works with `create_batch` and timestamps. Use greedy decoding (`num_beams=1`, `temperature=0`).
+
+Each audio chunk includes its prompt, generated token IDs through EOS, and a log probability for each generated token. Score rows predict the corresponding token given the prompt and previous tokens. Top-K scores are normalized over the full vocabulary, and `tail_probability` is the probability outside those candidates. The result also includes the pinned model and tokenizer revisions.
+
+IDs and scores are CPU tensors (`int32` and `float32`). Save them as tensors, for example with `safetensors`, for training. Full distributions require substantially more storage and transfer bandwidth than top-K scores.
+
 ## NVFP4
 
 Use an NVIDIA Blackwell GPU with either of these model identifiers. The released checkpoints include packed 4-bit linear weights and calibrated scales for dynamic 4-bit activation quantization. TensorRT engine plans are built and cached locally on first use.
