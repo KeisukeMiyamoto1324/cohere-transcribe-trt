@@ -80,14 +80,15 @@ class Transcriber:
         }
         outputs = self.encoder.bind(inputs)
         self.encoder.execute(self.stream.cuda_stream)
-        states = {name: outputs.pop(name) for name in (TIMESTAMP_STATES, BOUNDARY_STATES)}
-        if alignment:
-            outputs.update(self.align_frames(features, mask, states))
+        if not alignment:
+            for name in (TIMESTAMP_STATES, BOUNDARY_STATES):
+                outputs.pop(name)
         outputs["audio_bias"] = bias
         return outputs
 
     def align_frames(self, features: Tensor, mask: Tensor, states: dict[str, Tensor]) -> dict[str, Tensor]:
-        assert self.alignment is not None
+        if self.alignment is None:
+            self.alignment = Engine(self.path, "alignment", self.encoder_batch_size)
         padding = -features.shape[1] % self.factor
         features = torch.nn.functional.pad(features, (0, 0, 0, padding))
         mask = torch.nn.functional.pad(mask, (0, padding))
@@ -97,8 +98,31 @@ class Transcriber:
             "mel_mask": mask[:, None, :, None].to(torch.float16).contiguous(),
         }
         outputs = self.alignment.bind(inputs)
-        self.alignment.execute(self.stream.cuda_stream)
+        self.alignment.execute(torch.cuda.current_stream().cuda_stream)
         return outputs
+
+    def alignment_scores(self, features: Tensor, mask: Tensor, states: dict[str, Tensor], columns: Tensor, resolution: int) -> tuple[Tensor, Tensor | None]:
+        self.stream.wait_stream(torch.cuda.current_stream())
+        probabilities = []
+        boundaries = []
+        # ---------------------------------------------------------
+        # Bound the temporary full-vocabulary tensors independently
+        # of the transcription batch size.
+        # ---------------------------------------------------------
+        size = min(self.encoder_batch_size, 16)
+        with torch.cuda.stream(self.stream):
+            for start in range(0, len(features), size):
+                rows = slice(start, start + size)
+                logits = self.align_frames(features[rows], mask[rows], {name: tensor[rows] for name, tensor in states.items()})
+                scores = logits.pop(TIMESTAMP_LOGITS)
+                indices = columns[rows, None, :].expand(-1, scores.size(1), -1)
+                probabilities.append(scores.log_softmax(-1).gather(2, indices))
+                if resolution == 10:
+                    boundaries.append(logits[BOUNDARY_LOGITS][:, : features.shape[1]])
+                del scores
+            probabilities_cpu = (probabilities[0] if len(probabilities) == 1 else torch.cat(probabilities)).cpu()
+            boundary_cpu = (boundaries[0] if len(boundaries) == 1 else torch.cat(boundaries)).cpu() if boundaries else None
+        return probabilities_cpu, boundary_cpu
 
     def encode_batch(self, features: Tensor, mask: Tensor, alignment: bool = False) -> dict[str, Tensor]:
         if len(features) <= self.encoder_batch_size:
@@ -235,8 +259,6 @@ class Transcriber:
             self.decoder = None
             self.decoder = Engine(self.path, "decoder", profile)
             self.decoder_profile = profile
-        if timestamp_resolution is not None and self.alignment is None:
-            self.alignment = Engine(self.path, "alignment", self.encoder_batch_size)
         caller = torch.cuda.current_stream()
         self.stream.wait_stream(caller)
         parts = []
@@ -247,17 +269,18 @@ class Transcriber:
                 rows = slice(index, index + batch)
                 audio = self.encode_batch(input_features[rows], attention_mask[rows], timestamp_resolution is not None)
                 if timestamp_resolution is not None:
-                    timestamps.setdefault(TIMESTAMP_LOGITS, []).append(audio.pop(TIMESTAMP_LOGITS).cpu())
-                    boundary = audio.pop(BOUNDARY_LOGITS)
-                    if timestamp_resolution == 10:
-                        timestamps.setdefault(BOUNDARY_LOGITS, []).append(boundary[:, : input_features.shape[1]].cpu())
+                    for name in (TIMESTAMP_STATES, BOUNDARY_STATES):
+                        timestamps.setdefault(name, []).append(audio.pop(name))
                 if prompt is not None:
                     parts.append(self.decode(audio, prompt[rows], temperature, num_beams))
             result = None
             if parts:
                 width = max(part.shape[1] for part in parts)
                 result = torch.cat([torch.nn.functional.pad(p, (0, width - p.shape[1]), value=self.pad) for p in parts])
+            states = {name: values[0] if len(values) == 1 else torch.cat(values) for name, values in timestamps.items()}
         caller.wait_stream(self.stream)
         if result is not None:
             result.record_stream(caller)
-        return result, {name: torch.cat(values) for name, values in timestamps.items()}
+        for tensor in states.values():
+            tensor.record_stream(caller)
+        return result, states

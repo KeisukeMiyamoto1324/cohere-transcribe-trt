@@ -108,7 +108,7 @@ class SyncClientWrapper:
             assert self.features is not None
             inputs = self.features.prepare(waves, language=languages, transcript_mode=modes)
             chunks = inputs["audio_chunk_index"]
-            ids, logits = self.engine.run(
+            ids, states = self.engine.run(
                 inputs["input_features"],
                 inputs["attention_mask"],
                 inputs["decoder_input_ids"] if references is None else None,
@@ -117,23 +117,28 @@ class SyncClientWrapper:
                 timestamp_resolution,
                 batch_size=batch_size,
             )
-            texts = references if ids is None else self.processor.decode(ids.cpu(), skip_special_tokens=True, audio_chunk_index=chunks)
+            ids_cpu = ids.cpu() if ids is not None else None
+            texts = references if ids_cpu is None else self.processor.decode(ids_cpu, skip_special_tokens=True, audio_chunk_index=chunks)
+            assert texts is not None
             if timestamp_resolution is None:
                 return [AudioTranscriptionsCreateResponse(text=text) for text in texts]
 
-            from transformers.models.cohere_asr_v2.modeling_cohere_asr_v2 import CohereAsrV2AlignmentLogits
+            from ..backend.word_alignment import align_words
 
             alignment_languages = languages
-            if ids is not None:
-                texts_for_alignment = self.processor.decode(ids.cpu(), skip_special_tokens=True)
+            if ids_cpu is not None:
+                texts_for_alignment = self.processor.decode(ids_cpu, skip_special_tokens=True)
                 alignment_languages = [languages[sample] for sample, _ in chunks]
             else:
                 texts_for_alignment = texts
-            results = self.processor.align_word_timestamps(
+            results = align_words(
+                self.processor,
+                self.engine,
+                inputs,
+                states,
                 texts_for_alignment,
-                CohereAsrV2AlignmentLogits(**logits),
-                inputs["attention_mask"].cpu(),
-                language=alignment_languages,
-                audio_chunk_index=chunks,
+                alignment_languages,
+                timestamp_resolution,
+                reference=ids_cpu is None,
             )
             return [AudioTranscriptionsCreateResponse.model_validate({**result, "text": text}) for text, result in zip(texts, results, strict=True)]

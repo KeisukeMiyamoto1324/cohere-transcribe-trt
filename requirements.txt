@@ -6,6 +6,7 @@ huggingface-hub>=2.4,<3
 safetensors>=0.5
 pydantic>=2.12,<3
 numpy>=2
+numba>=0.68,<1
 soundfile>=0.13
 scipy>=1.15
 filelock>=3.18
