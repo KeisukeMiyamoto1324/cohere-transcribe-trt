@@ -12,6 +12,7 @@ from .alignment import alignment_heads
 from .decoder import decode
 from .encoder import encode
 from .network import DEFAULT_BATCH_SIZE, Network
+from .nvfp4 import CHECKPOINT_FORMAT, NVFP4Network
 
 LOGGER = trt.Logger(trt.Logger.WARNING)
 
@@ -20,7 +21,14 @@ def build(path: Path, kind: str, max_batch_size: int) -> trt.IHostMemory:
     config = json.loads((path / "config.json").read_text())
     builder = trt.Builder(LOGGER)
     with safe_open(path / "model.safetensors", framework="pt", device="cpu") as weights:
-        graph = Network(builder, weights, max_batch_size, decode_steps=kind == "decoder")
+        checkpoint_format = (weights.metadata() or {}).get("cohere_trt_format")
+        if checkpoint_format is not None and checkpoint_format != CHECKPOINT_FORMAT:
+            raise ValueError(f"Unsupported checkpoint format: {checkpoint_format}")
+        quantized = checkpoint_format == CHECKPOINT_FORMAT and kind != "alignment"
+        if quantized and torch.cuda.get_device_capability()[0] < 10:
+            raise RuntimeError("NVFP4 requires an NVIDIA Blackwell or newer GPU")
+        graph_type = NVFP4Network if quantized else Network
+        graph = graph_type(builder, weights, max_batch_size, decode_steps=kind == "decoder")
         {"encoder": encode, "decoder": decode, "alignment": alignment_heads}[kind](graph, config)
         settings = builder.create_builder_config()
         settings.add_optimization_profile(graph.profile)

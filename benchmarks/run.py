@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from rapidfuzz.distance import Levenshtein
 from transformers import AutoModelForSpeechSeq2Seq
 
-from cohere.backend.models import REVISIONS, processor, snapshot
+from cohere.backend.models import NVFP4_REVISIONS, REVISIONS, model_name, processor, snapshot
 
 from .fleurs import SUBSETS, normalize, samples
 
@@ -27,6 +27,9 @@ def evaluate(
     max_batch_size: int | None = None,
     encoder_batch_size: int | None = None,
 ) -> None:
+    model = model_name(model)
+    if model in NVFP4_REVISIONS and backend != "tensorrt":
+        raise ValueError("NVFP4 checkpoints require the TensorRT backend")
     path = snapshot(model)
     proc = processor(path)
     engine: Any
@@ -104,7 +107,7 @@ def evaluate(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("model", choices=REVISIONS)
+    parser.add_argument("model", choices=(*REVISIONS, *NVFP4_REVISIONS))
     parser.add_argument("backend", choices=("transformers", "tensorrt"))
     parser.add_argument("--data", type=Path)
     parser.add_argument("--results", type=Path, default=Path("benchmarks/results"))

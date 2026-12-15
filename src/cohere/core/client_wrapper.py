@@ -90,11 +90,11 @@ class SyncClientWrapper:
         from ..audio.input import read_audio
         from ..audio.transcriptions.types import AudioTranscriptionsCreateResponse
         from ..backend.features import CudaFeatures
-        from ..backend.models import processor, snapshot
+        from ..backend.models import model_name, processor, snapshot
         from ..backend.runtime import Transcriber
 
         with self.lock, torch.inference_mode():
-            name = model.removeprefix("CohereLabs/")
+            name = model_name(model)
             if self.engine is None or name != self.model:
                 path = snapshot(model)
                 self.engine = None

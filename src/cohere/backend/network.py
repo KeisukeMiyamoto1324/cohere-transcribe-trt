@@ -106,32 +106,39 @@ class Network:
         return self.mul(x, self.sigmoid(x))
 
     def linear(self, x: Tensor, key: str, bias: bool = False) -> Tensor:
-        weight = self.weight(key + ".weight")
-        offset = self.weight(key + ".bias") if bias else None
-        return self.project(x, weight, offset)
+        return self.project(x, (key,), bias)[0]
 
-    def project(self, x: Tensor, weight: np.ndarray, bias: np.ndarray | None) -> Tensor:
-        weight = weight.reshape(weight.shape[0], -1)
-        rows = self.reshape(x, -1, weight.shape[1])
-        out = self.net.add_matrix_multiply(rows, Mat.NONE, self.const(weight), Mat.TRANSPOSE).get_output(0)
-        if bias is not None:
-            out = self.add(out, self.const(bias[None]))
+    def projection_weights(self, keys: tuple[str, ...]) -> tuple[Tensor, tuple[int, ...]]:
+        weights = [self.weight(key + ".weight") for key in keys]
+        widths = tuple(weight.shape[0] for weight in weights)
+        joined = weights[0] if len(weights) == 1 else np.concatenate(weights)
+        return self.const(joined.reshape(sum(widths), -1)), widths
+
+    def projection_input(self, rows: Tensor, key: str) -> Tensor:
+        return rows
+
+    def project(self, x: Tensor, keys: tuple[str, ...], bias: bool) -> tuple[Tensor, tuple[int, ...]]:
+        weight, widths = self.projection_weights(keys)
+        rows = self.projection_input(self.reshape(x, -1, weight.shape[1]), keys[0])
+        out = self.net.add_matrix_multiply(rows, Mat.NONE, weight, Mat.TRANSPOSE).get_output(0)
+        if bias:
+            offsets = [self.weight(key + ".bias") for key in keys]
+            offset = offsets[0] if len(offsets) == 1 else np.concatenate(offsets)
+            out = self.add(out, self.const(offset[None]))
         shape = self.net.add_shape(x).get_output(0)
         prefix = self.slice(shape, 0, 2, 0)
         sizes = self.concat([prefix, self.const(np.array([weight.shape[0]], dtype=np.int64))], 0)
         reshape = self.net.add_shuffle(out)
         reshape.set_input(1, sizes)
-        return reshape.get_output(0)
+        return reshape.get_output(0), widths
 
     def projections(self, x: Tensor, keys: tuple[str, ...], bias: bool = False) -> list[Tensor]:
-        weights = [self.weight(key + ".weight") for key in keys]
-        offsets = np.concatenate([self.weight(key + ".bias") for key in keys]) if bias else None
-        joined = self.project(x, np.concatenate(weights), offsets)
+        joined, widths = self.project(x, keys, bias)
         outputs = []
         start = 0
-        for weight in weights:
-            outputs.append(self.slice(joined, start, weight.shape[0], 2))
-            start += weight.shape[0]
+        for width in widths:
+            outputs.append(self.slice(joined, start, width, 2))
+            start += width
         return outputs
 
     def norm(self, x: Tensor, key: str, eps: float) -> Tensor:

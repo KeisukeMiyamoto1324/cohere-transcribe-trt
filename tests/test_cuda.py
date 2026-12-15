@@ -14,7 +14,7 @@ import cohere
 from benchmarks.fleurs import normalize
 from cohere.audio.input import read_audio
 from cohere.backend.engine import cached_plan
-from cohere.backend.models import REVISIONS, hub_token, processor, snapshot
+from cohere.backend.models import NVFP4_REVISIONS, REVISIONS, hub_token, processor, snapshot
 from cohere.backend.runtime import Transcriber
 
 pytestmark = [
@@ -25,6 +25,27 @@ pytestmark = [
 
 def prohibit_network(*args: Any, **kwargs: Any) -> None:
     raise AssertionError("Unexpected network access")
+
+
+@pytest.mark.parametrize("model", NVFP4_REVISIONS)
+@torch.inference_mode()
+def test_nvfp4_transcription(model: str) -> None:
+    if torch.cuda.get_device_capability()[0] < 10:
+        pytest.skip("NVFP4 requires NVIDIA Blackwell")
+    base = model.removesuffix("-NVFP4")
+    fixture = hf_hub_download(
+        "CohereLabs/" + base,
+        "tests/audio/en_us-1671__row_000110.wav",
+        revision=REVISIONS[base],
+        token=hub_token(),
+    )
+    audio = Path(fixture).read_bytes()
+    api = cohere.CohereTranscribe2Client().audio.transcriptions
+    expected = api.create(model=base, language="en", file=audio)
+    result = api.create(model=model, language="en", file=audio, timestamp_resolution=80)
+    assert normalize(expected.text) and normalize(result.text)
+    assert Levenshtein.normalized_distance(normalize(result.text), normalize(expected.text)) < 0.05
+    assert result.chunks and result.alignment_error is None
 
 
 @pytest.mark.parametrize("model", REVISIONS)
