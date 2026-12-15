@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from contextlib import closing
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -94,7 +95,7 @@ class SyncClientWrapper:
         modes = transcript_mode if isinstance(transcript_mode, str) else list(transcript_mode)
         import torch
 
-        from ..audio.input import read_audio
+        from ..audio.input import prefetch_audio
         from ..backend.batching import infer_batches
         from ..backend.features import CudaFeatures
         from ..backend.models import model_name, processor, snapshot
@@ -113,8 +114,8 @@ class SyncClientWrapper:
                 self.model = name
             if isinstance(token_logprobs, int) and token_logprobs > self.engine.vocab:
                 raise ValueError(f"token_logprobs cannot exceed the vocabulary size ({self.engine.vocab})")
-            waves = [read_audio(file, self.processor.feature_extractor.sampling_rate) for file in files]
             assert self.features is not None
-            return infer_batches(
-                self.features, self.engine, waves, languages, modes, name, temperature, num_beams, batch_size, timestamp_resolution, token_logprobs, references
-            )
+            with closing(prefetch_audio(files, self.features.extractor.sampling_rate)) as waves:
+                return infer_batches(
+                    self.features, self.engine, waves, languages, modes, name, temperature, num_beams, batch_size, timestamp_resolution, token_logprobs, references
+                )

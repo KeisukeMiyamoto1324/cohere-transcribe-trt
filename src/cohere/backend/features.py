@@ -1,4 +1,4 @@
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import islice
 from typing import Any, TypedDict
@@ -41,11 +41,12 @@ class CudaFeatures:
         language: str | list[str | None] | None,
         transcript_mode: str | Sequence[str] = "verbatim",
     ) -> TranscriptionInputs:
-        return self.prepare_chunks(list(self.split(waves)), self.prompts(waves, language, transcript_mode))
+        return self.prepare_chunks(list(self.split(waves)), self.prompts(len(waves), language, transcript_mode))
 
-    def prompts(self, waves: Sequence[NDArray[np.float32]], language: str | list[str | None] | None, transcript_mode: str | Sequence[str]) -> Tensor:
+    def prompts(self, count: int, language: str | list[str | None] | None, transcript_mode: str | Sequence[str]) -> Tensor:
         proc = self.processor
-        prompts = proc.apply_transcription_request(waves, language=language, transcript_mode=transcript_mode, tokenize=False)
+        placeholders = [np.empty(0, dtype=np.float32)] * count
+        prompts = proc.apply_transcription_request(placeholders, language=language, transcript_mode=transcript_mode, tokenize=False)
         tokens = proc.tokenizer(prompts, **proc.text_kwargs).input_ids
         return torch.cat((torch.full_like(tokens[:, :1], proc.decoder_start_token_id), tokens), dim=1)
 
@@ -62,7 +63,7 @@ class CudaFeatures:
             "audio_chunk_index": chunk_index,
         }
 
-    def split(self, waves: Sequence[NDArray[np.float32]]) -> Iterator[AudioChunk]:
+    def split(self, waves: Iterable[NDArray[np.float32]]) -> Iterator[AudioChunk]:
         extractor = self.extractor
         limit = max(1, round(extractor.max_audio_clip_s * extractor.sampling_rate))
         search = max(1, round(extractor.overlap_chunk_second * extractor.sampling_rate))
@@ -79,7 +80,7 @@ class CudaFeatures:
                 start, index = end, index + 1
             yield AudioChunk(owner, index, start, wave[start:])
 
-    def batches(self, waves: Sequence[NDArray[np.float32]], size: int) -> Iterator[list[AudioChunk]]:
+    def batches(self, waves: Iterable[NDArray[np.float32]], size: int) -> Iterator[list[AudioChunk]]:
         chunks = self.split(waves)
         while window := list(islice(chunks, 2 * size)):
             if len(window) > size:
