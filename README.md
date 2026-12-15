@@ -76,6 +76,25 @@ print(result.unaligned_words, result.alignment_error)
 
 Additional examples for decoding and batch processing are available in [examples](examples/).
 
+## NVFP4
+
+Use an NVIDIA Blackwell GPU with either of these model identifiers. The released checkpoints include packed 4-bit linear weights and calibrated scales for dynamic 4-bit activation quantization. TensorRT engine plans are built and cached locally on first use.
+
+- [cohere-transcribe-2.0-NVFP4](https://huggingface.co/KeisukeMiyamoto/cohere-transcribe-2.0-NVFP4)
+- [cohere-transcribe-2.0-nano-NVFP4](https://huggingface.co/KeisukeMiyamoto/cohere-transcribe-2.0-nano-NVFP4)
+
+```python
+from cohere import CohereTranscribe2Client
+
+client = CohereTranscribe2Client()
+result = client.audio.transcriptions.create(
+    model="cohere-transcribe-2.0-NVFP4",
+    file="audio.wav",
+    language="auto",
+)
+print(result.text)
+```
+
 ## Benchmarks
 
 The TensorRT benchmark uses the [FLEURS test split](benchmarks/fleurs.py) in all 14 supported languages. Each run processes 9,911 mono recordings at 16 kHz, totaling 32.73 hours of audio. Within each language, recordings are sorted by duration and processed with GPU feature extraction, FP16 TensorRT inference, and greedy decoding in verbatim mode.
