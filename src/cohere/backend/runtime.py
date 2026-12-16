@@ -11,12 +11,12 @@ from .network import CACHE, DEFAULT_BATCH_SIZE, FRAMES
 from .token_scores import ScoreBuffer, TokenScoreCollector
 
 
-def rotary_tables(dim: int, theta: float, length: int) -> tuple[Tensor, Tensor]:
+def rotary_tables(dim: int, theta: float, length: int, device: torch.device) -> tuple[Tensor, Tensor]:
     frequency = 1.0 / (theta ** (torch.arange(0, dim, 2, dtype=torch.float32) / dim))
     angles = torch.arange(length)[:, None] * frequency[None, :]
     cosine = angles.cos().repeat(1, 2)
     sine = torch.cat((-angles.sin(), angles.sin()), dim=-1)
-    return cosine.to("cuda", torch.float16), sine.to("cuda", torch.float16)
+    return cosine.to(device, torch.float16), sine.to(device, torch.float16)
 
 
 class Transcriber:
@@ -33,6 +33,7 @@ class Transcriber:
             raise RuntimeError("An NVIDIA CUDA device is required")
         if not 1 <= batch_size <= max_batch_size:
             raise ValueError("Batch size must be within the engine profile")
+        self.device = torch.device("cuda", torch.cuda.current_device())
         self.batch_size = batch_size
         self.encoder_batch_size = max_batch_size if encoder_batch_size is None else encoder_batch_size
         if self.encoder_batch_size < 1:
@@ -56,16 +57,17 @@ class Transcriber:
         self.max_batch_size = max_batch_size
         self.decoder_profile = max_batch_size
         self.decoder: Engine | None = Engine(path, "decoder", max_batch_size)
-        self.stream = torch.cuda.Stream()
+        self.stream = torch.cuda.Stream(device=self.device)
         self.frames = rotary_tables(
             enc["hidden_size"] // enc["num_attention_heads"],
             enc["rope_parameters"]["rope_theta"],
             FRAMES[2],
+            self.device,
         )
-        cosine, sine = rotary_tables(self.dim, dec["rope_parameters"]["rope_theta"], self.limit)
+        cosine, sine = rotary_tables(self.dim, dec["rope_parameters"]["rope_theta"], self.limit, self.device)
         self.cosine = cosine[:, : self.dim // 2].contiguous()
         self.sine = sine[:, self.dim // 2 :].contiguous()
-        self.indices = torch.arange(self.limit, device="cuda", dtype=torch.int32)
+        self.indices = torch.arange(self.limit, device=self.device, dtype=torch.int32)
 
     def encode(self, features: Tensor, mask: Tensor, alignment: bool = False) -> dict[str, Tensor]:
         valid = mask[:, :: self.factor].bool()
@@ -100,11 +102,11 @@ class Transcriber:
             "mel_mask": mask[:, None, :, None].to(torch.float16).contiguous(),
         }
         outputs = self.alignment.bind(inputs)
-        self.alignment.execute(torch.cuda.current_stream().cuda_stream)
+        self.alignment.execute(torch.cuda.current_stream(self.device).cuda_stream)
         return outputs
 
     def alignment_scores(self, features: Tensor, mask: Tensor, states: dict[str, Tensor], columns: Tensor, resolution: int) -> tuple[Tensor, Tensor | None]:
-        self.stream.wait_stream(torch.cuda.current_stream())
+        self.stream.wait_stream(torch.cuda.current_stream(self.device))
         probabilities = []
         boundaries = []
         # ---------------------------------------------------------
@@ -141,7 +143,7 @@ class Transcriber:
             prompt = prompt.repeat_interleave(num_beams, dim=0)
             audio = {name: value.repeat_interleave(num_beams, dim=0) for name, value in audio.items()}
         batch, start = prompt.shape
-        ids = torch.full((batch, self.limit), self.pad, device="cuda", dtype=torch.int32)
+        ids = torch.full((batch, self.limit), self.pad, device=self.device, dtype=torch.int32)
         ids[:, :start] = prompt
         first = max(start - 1, 0)
         scores_out = None if collector is None else ScoreBuffer(prompt, self.vocab, first, self.limit - start, collector.option)
@@ -150,13 +152,13 @@ class Transcriber:
                 collector.chunks.extend(scores_out.finish(ids, prompt, self.eos, 0))
             return ids[::num_beams]
         beam = BeamSearch(ids, num_beams, self.eos, start) if num_beams > 1 else None
-        finished = torch.zeros(batch, device="cuda", dtype=torch.bool)
-        tokens = torch.empty((batch, 1), device="cuda", dtype=torch.int32)
-        position = torch.zeros(batch, device="cuda", dtype=torch.int32)
+        finished = torch.zeros(batch, device=self.device, dtype=torch.bool)
+        tokens = torch.empty((batch, 1), device=self.device, dtype=torch.int32)
+        position = torch.zeros(batch, device=self.device, dtype=torch.int32)
         inputs = dict(audio, tokens=tokens, cos=self.cosine, sin=self.sine, position=position, positions=position[:, None])
         cache = torch.zeros(
             (2 * self.layers, batch, self.kv, CACHE[2], self.dim),
-            device="cuda",
+            device=self.device,
             dtype=torch.float16,
         )
         for i in range(self.layers):
@@ -273,7 +275,7 @@ class Transcriber:
             self.decoder = None
             self.decoder = Engine(self.path, "decoder", profile)
             self.decoder_profile = profile
-        caller = torch.cuda.current_stream()
+        caller = torch.cuda.current_stream(self.device)
         self.stream.wait_stream(caller)
         parts = []
         timestamps: dict[str, list[Tensor]] = {}

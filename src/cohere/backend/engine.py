@@ -44,9 +44,10 @@ def build(path: Path, kind: str, max_batch_size: int) -> trt.IHostMemory:
 
 
 def cached_plan(path: Path, kind: str, max_batch_size: int = DEFAULT_BATCH_SIZE) -> Path:
-    gpu = torch.cuda.get_device_name().replace(" ", "_")
+    properties = torch.cuda.get_device_properties()
+    gpu = properties.name.replace(" ", "_")
     directory = Path(os.environ.get("COHERE_TRT_CACHE", Path.home() / ".cache" / "cohere-transcribe-trt"))
-    directory = directory / path.name / f"{gpu}-{trt.__version__}-v1"
+    directory = directory / path.name / f"{gpu}-{properties.uuid}-{trt.__version__}-v1"
     if max_batch_size != DEFAULT_BATCH_SIZE:
         directory /= f"batch-{max_batch_size}"
     directory.mkdir(parents=True, exist_ok=True)
@@ -63,6 +64,7 @@ def cached_plan(path: Path, kind: str, max_batch_size: int = DEFAULT_BATCH_SIZE)
 
 class Engine:
     def __init__(self, path: Path, kind: str, max_batch_size: int) -> None:
+        self.device = torch.device("cuda", torch.cuda.current_device())
         plan = cached_plan(path, kind, max_batch_size)
         self.runtime = trt.Runtime(LOGGER)
         self.engine = self.runtime.deserialize_cuda_engine(plan.read_bytes())
@@ -86,8 +88,8 @@ class Engine:
             self.contexts[profile] = context
         context = self.context = self.contexts[profile]
         for name, t in inputs.items():
-            if not t.is_contiguous() or not t.is_cuda:
-                raise ValueError(f"{name} must be contiguous on CUDA")
+            if not t.is_contiguous() or t.device != self.device:
+                raise ValueError(f"{name} must be contiguous on {self.device}")
             if not context.set_input_shape(name, tuple(t.shape)):
                 raise ValueError(f"Unsupported {name} dimensions: {t.shape}")
             context.set_tensor_address(name, t.data_ptr())
@@ -97,7 +99,7 @@ class Engine:
         for name in self.outputs:
             dims = context.get_tensor_shape(name)
             shape = tuple(dims[i] for i in range(len(dims)))
-            out = torch.empty(shape, device="cuda", dtype=self.output_dtypes[name])
+            out = torch.empty(shape, device=self.device, dtype=self.output_dtypes[name])
             context.set_tensor_address(name, out.data_ptr())
             outputs[name] = out
         return outputs

@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -9,7 +10,7 @@ from cohere.backend.engine import cached_plan
 def test_cache_separates_checkpoints_and_devices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COHERE_TRT_CACHE", str(tmp_path))
     with (
-        patch("torch.cuda.get_device_name", return_value="GPU A") as device,
+        patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(name="GPU A", uuid="a")) as device,
         patch(
             "cohere.backend.engine.build",
             side_effect=[
@@ -29,7 +30,7 @@ def test_cache_separates_checkpoints_and_devices(tmp_path: Path, monkeypatch: py
         assert cached_plan(Path("revision-2"), "encoder").read_bytes() == b"revision"
         assert cached_plan(path, "encoder", 128).read_bytes() == b"large-profile"
         assert cached_plan(path, "encoder") == plan
-        device.return_value = "GPU B"
+        device.return_value = SimpleNamespace(name="GPU A", uuid="b")
         assert cached_plan(path, "encoder").read_bytes() == b"device"
         assert plan.read_bytes() == b"encoder"
 
@@ -37,7 +38,7 @@ def test_cache_separates_checkpoints_and_devices(tmp_path: Path, monkeypatch: py
 def test_failed_build_does_not_publish_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COHERE_TRT_CACHE", str(tmp_path))
     with (
-        patch("torch.cuda.get_device_name", return_value="GPU A"),
+        patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(name="GPU A", uuid="a")),
         patch("cohere.backend.engine.build", side_effect=RuntimeError("build failure")),
         pytest.raises(RuntimeError, match="build failure"),
     ):
