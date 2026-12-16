@@ -257,12 +257,24 @@ def test_multi_gpu_results_keep_file_order_and_token_scores() -> None:
         assert engine is not None and engine.device == torch.device("cuda:1")
         assert torch.cuda.current_device() == current_device
         del engine
+        features = single._client_wrapper.features
+        assert features is not None
+        wave = read_audio(audio[0], 16000)
+        clip_samples = round(features.extractor.max_audio_clip_s * 16000)
+        long_wave = np.tile(wave, 2 + 2 * clip_samples // len(wave))
+        buffer = BytesIO()
+        sf.write(buffer, long_wave, 16000, format="WAV", subtype="FLOAT")
+        mixed_files = [audio[0], buffer.getvalue(), audio[1]]
+        mixed_expected = single.audio.transcriptions.create_batch(model=model, files=mixed_files, language="en", batch_size=1)
+        assert len(mixed_expected[1].text) > len(mixed_expected[0].text)
     with cohere.CohereTranscribe2Client(devices=[1, 0]) as multi:
         api = multi.audio.transcriptions
         actual = api.create_batch(model=model, files=files, language="en", batch_size=1, timestamp_resolution=80, token_logprobs=8)
         aligned = api.align_batch(model=model, files=files, language="en", texts=[result.text for result in expected], timestamp_resolution=80)
+        mixed = api.create_batch(model=model, files=mixed_files, language="en", batch_size=1)
     assert expected[0].text != expected[1].text
     assert [result.text for result in actual] == [result.text for result in expected]
+    assert [result.text for result in mixed] == [result.text for result in mixed_expected]
     for result, forced in zip(actual, aligned, strict=True):
         assert result.chunks and forced.chunks and result.alignment_error is None and forced.alignment_error is None
         assert result.token_logprobs is not None

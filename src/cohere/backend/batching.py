@@ -162,6 +162,23 @@ def run_local_batches(features: CudaFeatures, engine: Transcriber, batches: Iter
             pending.result()
 
 
+def decode_single_chunks(proc: Any, rows: list[ChunkResult], texts: dict[int, str]) -> None:
+    complete = [(row.owner, row.ids.tolist()) for row in rows if row.index is None and row.ids is not None]
+    if complete:
+        owners, tokens = zip(*complete, strict=True)
+        texts.update(zip(owners, proc.decode(list(tokens), skip_special_tokens=True), strict=True))
+
+
+def complete_texts(proc: Any, collected: list[list[ChunkResult]], pad: int, texts: dict[int, str]) -> list[str]:
+    remaining = [owner for owner in range(len(collected)) if owner not in texts]
+    if remaining:
+        ordered = [(owner, row) for owner, original in enumerate(remaining) for row in collected[original]]
+        ids = torch.nn.utils.rnn.pad_sequence([row.ids for _, row in ordered if row.ids is not None], batch_first=True, padding_value=pad)
+        index = [(owner, row.index) for owner, row in ordered]
+        texts.update(zip(remaining, proc.decode(ids, skip_special_tokens=True, audio_chunk_index=index), strict=True))
+    return [texts[owner] for owner in range(len(collected))]
+
+
 def infer_batches(
     features: AudioFeatures,
     run_batches: RunBatches,
@@ -173,6 +190,8 @@ def infer_batches(
     pad: int,
     options: BatchOptions,
     references: list[str] | None = None,
+    *,
+    decode_early: bool = False,
 ) -> list[AudioTranscriptionsCreateResponse]:
     proc = features.processor
     rate = features.extractor.sampling_rate
@@ -181,6 +200,7 @@ def infer_batches(
     collected: list[list[ChunkResult]] = [[] for _ in languages]
     reference_targets = None if references is None else make_targets(proc, references, languages)
     request = BatchRequest(prompts, languages, reference_targets, options)
+    decoded: dict[int, str] = {}
 
     with ExitStack() as resources:
         batches = features.batches(waves, size)
@@ -188,18 +208,14 @@ def infer_batches(
             batches = resources.enter_context(closing(prefetch_batches(batches)))
         with closing(run_batches(batches, request)) as outputs:
             for rows in outputs:
+                if decode_early and references is None:
+                    decode_single_chunks(proc, rows, decoded)
                 for row in rows:
                     collected[row.owner].append(row)
 
     for rows in collected:
         rows.sort(key=lambda row: row.start_sample)
-    if references is None:
-        ordered = [row for rows in collected for row in rows]
-        ids = torch.nn.utils.rnn.pad_sequence([row.ids for row in ordered if row.ids is not None], batch_first=True, padding_value=pad)
-        index = [(row.owner, row.index) for row in ordered]
-        texts = proc.decode(ids, skip_special_tokens=True, audio_chunk_index=index)
-    else:
-        texts = references
+    texts = complete_texts(proc, collected, pad, decoded) if references is None else references
     token_logprobs = options.token_logprobs
     results = []
     for owner, (text, rows) in enumerate(zip(texts, collected, strict=True)):

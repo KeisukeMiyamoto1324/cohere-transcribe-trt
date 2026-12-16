@@ -180,4 +180,4 @@ class SyncClientWrapper:
                 run = partial(self.pool.run_batches, self.path)
             options = BatchOptions(DEFAULT_BATCH_SIZE if batch_size is None else batch_size, temperature, num_beams, timestamp_resolution, token_logprobs)
             with closing(prefetch_audio(files, self.audio_features.extractor.sampling_rate)) as waves:
-                return infer_batches(self.audio_features, run, waves, languages, modes, name, self.path.name, self.pad, options, references)
+                return infer_batches(self.audio_features, run, waves, languages, modes, name, self.path.name, self.pad, options, references, decode_early=self.pool is not None)
