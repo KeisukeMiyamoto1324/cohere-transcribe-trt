@@ -179,3 +179,10 @@ python -m benchmarks.run cohere-transcribe-2.0-nano-NVFP4 tensorrt --batch-size 
 The runner writes one JSON file per language under `benchmarks/results/`, with separate subdirectories for batch sizes 32 and 64. See the [batch-16 comparison CSV](benchmarks/gpu-features-batch-16.csv) for per-language results against fast-gpu-asr.
 
 To include word timestamps in the waveform-to-result timing, pass `--timestamp-resolution 10` or `--timestamp-resolution 80` to the TensorRT benchmark. Timestamp runs use a separate results directory and report alignment errors.
+
+Use `--devices` to measure waveform-to-text time and CER through the same batching pipeline on one or more GPUs. Each language has an unmeasured warm-up before the timed run.
+
+```bash
+python -m benchmarks.run cohere-transcribe-2.0-NVFP4 tensorrt --batch-size 64 --devices 0
+python -m benchmarks.run cohere-transcribe-2.0-NVFP4 tensorrt --batch-size 64 --devices 0 1
+```

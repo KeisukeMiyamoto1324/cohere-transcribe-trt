@@ -1,6 +1,8 @@
 import argparse
 import hashlib
 import json
+from contextlib import ExitStack
+from functools import partial
 from itertools import chain
 from pathlib import Path
 from time import perf_counter
@@ -12,12 +14,66 @@ from numpy.typing import NDArray
 from rapidfuzz.distance import Levenshtein
 from transformers import AutoModelForSpeechSeq2Seq
 
-from cohere.backend.features import CudaFeatures
+from cohere.backend.batching import BatchOptions, RunBatches, infer_batches, run_local_batches
+from cohere.backend.features import AudioFeatures, CudaFeatures
 from cohere.backend.models import NVFP4_REVISIONS, REVISIONS, model_name, processor, snapshot
+from cohere.backend.parallel import DevicePool
 from cohere.backend.runtime import Transcriber
 from cohere.backend.word_alignment import align_words
 
 from .fleurs import SUBSETS, normalize, samples
+
+
+def evaluate_devices(
+    path: Path,
+    model: str,
+    proc: Any,
+    devices: list[int],
+    data: Path | None,
+    results: Path,
+    languages: list[str],
+    runtime: partial[Transcriber],
+    batch_size: int,
+    resolution: int | None,
+) -> None:
+    if len(set(devices)) != len(devices) or any(not 0 <= device < torch.cuda.device_count() for device in devices):
+        raise ValueError("--devices requires unique, available CUDA device indices")
+    features = AudioFeatures(proc)
+    config = json.loads((path / "config.json").read_text())
+    options = BatchOptions(batch_size, 0.0, 1, resolution, None)
+    with ExitStack() as resources:
+        run: RunBatches
+        if len(devices) == 1:
+            resources.enter_context(torch.cuda.device(devices[0]))
+            engine = runtime(path)
+            run = partial(run_local_batches, CudaFeatures(proc, batch_size), engine)
+        else:
+            pool = DevicePool(tuple(devices), runtime)
+            resources.callback(pool.close)
+            run = partial(pool.run_batches, path)
+        for language in languages:
+            waves, refs = zip(*samples(language, data), strict=True)
+            warmup = batch_size * len(devices)
+            infer_batches(features, run, iter(waves[:warmup]), [language] * min(warmup, len(waves)), "verbatim", model, path.name, config["pad_token_id"], options)
+            start = perf_counter()
+            outputs = infer_batches(features, run, iter(waves), [language] * len(waves), "verbatim", model, path.name, config["pad_token_id"], options)
+            duration = perf_counter() - start
+            row = {
+                "samples": len(waves),
+                "seconds": sum(map(len, waves)) / 16000,
+                "edits": sum(Levenshtein.distance(ref, normalize(output.text)) for ref, output in zip(refs, outputs, strict=True)),
+                "chars": sum(map(len, refs)),
+                "end_to_end_time": duration,
+                "devices": devices,
+            }
+            if resolution is not None:
+                row.update(
+                    timed_samples=sum(bool(output.chunks) for output in outputs),
+                    alignment_errors=sum(output.alignment_error is not None for output in outputs),
+                    timed_units=sum(len(output.chunks or ()) for output in outputs),
+                )
+            print(model, "tensorrt", language, row, flush=True)
+            (results / f"{model}-tensorrt-{language}.json").write_text(json.dumps(row))
 
 
 @torch.inference_mode()
@@ -31,37 +87,46 @@ def evaluate(
     max_batch_size: int | None = None,
     encoder_batch_size: int | None = None,
     timestamp_resolution: int | None = None,
+    devices: list[int] | None = None,
 ) -> None:
     model = model_name(model)
     if model in NVFP4_REVISIONS and backend != "tensorrt":
         raise ValueError("NVFP4 checkpoints require the TensorRT backend")
     if timestamp_resolution is not None and backend != "tensorrt":
         raise ValueError("Timestamp benchmarking requires the TensorRT backend")
+    if devices is not None and backend != "tensorrt":
+        raise ValueError("--devices requires the TensorRT backend")
+    if batch_size != 16:
+        results /= f"batch-{batch_size}"
+    if timestamp_resolution is not None:
+        results /= f"timestamps-{timestamp_resolution}ms"
+    if devices is not None:
+        results /= "devices-" + "-".join(map(str, devices))
+    results.mkdir(exist_ok=True, parents=True)
     path = snapshot(model)
     proc = processor(path)
+    runtime = partial(
+        Transcriber,
+        batch_size=batch_size,
+        max_batch_size=batch_size if max_batch_size is None else max_batch_size,
+        encoder_batch_size=encoder_batch_size,
+    )
+    if devices is not None:
+        evaluate_devices(path, model, proc, devices, data, results, languages, runtime, batch_size, timestamp_resolution)
+        return
     engine: Any
     if backend == "transformers":
         engine = AutoModelForSpeechSeq2Seq.from_pretrained(str(path), dtype=torch.float16, local_files_only=True).eval().to("cuda")
         gpu_features = None
     else:
         gpu_features = CudaFeatures(proc, batch_size)
-        engine = Transcriber(
-            path,
-            batch_size=batch_size,
-            max_batch_size=batch_size if max_batch_size is None else max_batch_size,
-            encoder_batch_size=encoder_batch_size,
-        )
+        engine = runtime(path)
 
     def prepare(waves: list[NDArray[np.float32]], language: str) -> Any:
         if gpu_features is not None:
             return gpu_features.prepare(waves, language)
         return proc.apply_transcription_request(waves, language=language).to("cuda", dtype=torch.float16)
 
-    if batch_size != 16:
-        results /= f"batch-{batch_size}"
-    if timestamp_resolution is not None:
-        results /= f"timestamps-{timestamp_resolution}ms"
-    results.mkdir(exist_ok=True, parents=True)
     for language in languages:
         items = samples(language, data)
         seconds = sum(len(wave) for wave, _ in items) / 16000
@@ -138,6 +203,7 @@ if __name__ == "__main__":
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--max-batch-size", type=int)
     parser.add_argument("--encoder-batch-size", type=int)
+    parser.add_argument("--devices", nargs="+", type=int)
     parser.add_argument("--timestamp-resolution", type=int, choices=(10, 80))
     args = parser.parse_args()
     if args.batch_size < 1:
