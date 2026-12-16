@@ -50,6 +50,8 @@ Long recordings are split automatically near quiet points. The client keeps only
 
 Set `devices` on the client to select CUDA device indices as seen by the process. For example, `devices=[1]` selects one GPU and `devices=[0, 1]` distributes audio chunk batches across two GPUs. Omitting `devices` uses the current CUDA device. Each GPU holds its own copy of the model and builds its own TensorRT plans. `batch_size` is the decoder batch size per GPU. Results follow input file order.
 
+With multiple GPUs, the client prioritizes higher-cost batches from a limited window and prepares the next batch while the GPUs work. A single `create_batch` call can supply one language per file to keep the workers busy across languages.
+
 Run multi-GPU calls inside the entry-point guard because CUDA workers start in separate Python processes. The context manager stops the workers when the client is finished.
 
 ```python
