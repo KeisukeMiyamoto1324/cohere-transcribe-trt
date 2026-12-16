@@ -25,23 +25,10 @@ class AudioChunk:
     waveform: NDArray[np.float32]
 
 
-class CudaFeatures:
-    def __init__(self, processor: Any, batch_size: int) -> None:
+class AudioFeatures:
+    def __init__(self, processor: Any) -> None:
         self.processor = processor
         self.extractor = processor.feature_extractor
-        self.batch_size = batch_size
-        self.device = torch.device("cuda", torch.cuda.current_device())
-        self.window = torch.hann_window(self.extractor.win_length, periodic=False, device=self.device)
-        self.mel_filters = self.extractor.mel_filters.to(self.device)
-        self.noise_generator = torch.Generator(device=self.device)
-
-    def prepare(
-        self,
-        waves: Sequence[NDArray[np.float32]],
-        language: str | list[str | None] | None,
-        transcript_mode: str | Sequence[str] = "verbatim",
-    ) -> TranscriptionInputs:
-        return self.prepare_chunks(list(self.split(waves)), self.prompts(len(waves), language, transcript_mode))
 
     def prompts(self, count: int, language: str | list[str | None] | None, transcript_mode: str | Sequence[str]) -> Tensor:
         proc = self.processor
@@ -49,19 +36,6 @@ class CudaFeatures:
         prompts = proc.apply_transcription_request(placeholders, language=language, transcript_mode=transcript_mode, tokenize=False)
         tokens = proc.tokenizer(prompts, **proc.text_kwargs).input_ids
         return torch.cat((torch.full_like(tokens[:, :1], proc.decoder_start_token_id), tokens), dim=1)
-
-    def prepare_chunks(self, audio: list[AudioChunk], prompts: Tensor) -> TranscriptionInputs:
-        chunks = [chunk.waveform for chunk in audio]
-        chunk_index = [(chunk.owner, chunk.index) for chunk in audio]
-        width = max(map(len, chunks))
-        batches = [self.extract(chunks[start : start + self.batch_size], width) for start in range(0, len(chunks), self.batch_size)]
-        features, masks = zip(*batches, strict=True)
-        return {
-            "input_features": features[0] if len(features) == 1 else torch.cat(features),
-            "attention_mask": masks[0] if len(masks) == 1 else torch.cat(masks),
-            "decoder_input_ids": prompts[[owner for owner, _ in chunk_index]].to(self.device),
-            "audio_chunk_index": chunk_index,
-        }
 
     def split(self, waves: Iterable[NDArray[np.float32]]) -> Iterator[AudioChunk]:
         extractor = self.extractor
@@ -87,6 +61,37 @@ class CudaFeatures:
                 window.sort(key=lambda chunk: len(chunk.waveform))
             for start in range(0, len(window), size):
                 yield window[start : start + size]
+
+
+class CudaFeatures(AudioFeatures):
+    def __init__(self, processor: Any, batch_size: int) -> None:
+        super().__init__(processor)
+        self.batch_size = batch_size
+        self.device = torch.device("cuda", torch.cuda.current_device())
+        self.window = torch.hann_window(self.extractor.win_length, periodic=False, device=self.device)
+        self.mel_filters = self.extractor.mel_filters.to(self.device)
+        self.noise_generator = torch.Generator(device=self.device)
+
+    def prepare(
+        self,
+        waves: Sequence[NDArray[np.float32]],
+        language: str | list[str | None] | None,
+        transcript_mode: str | Sequence[str] = "verbatim",
+    ) -> TranscriptionInputs:
+        return self.prepare_chunks(list(self.split(waves)), self.prompts(len(waves), language, transcript_mode))
+
+    def prepare_chunks(self, audio: list[AudioChunk], prompts: Tensor) -> TranscriptionInputs:
+        chunks = [chunk.waveform for chunk in audio]
+        chunk_index = [(chunk.owner, chunk.index) for chunk in audio]
+        width = max(map(len, chunks))
+        batches = [self.extract(chunks[start : start + self.batch_size], width) for start in range(0, len(chunks), self.batch_size)]
+        features, masks = zip(*batches, strict=True)
+        return {
+            "input_features": features[0] if len(features) == 1 else torch.cat(features),
+            "attention_mask": masks[0] if len(masks) == 1 else torch.cat(masks),
+            "decoder_input_ids": prompts[[owner for owner, _ in chunk_index]].to(self.device),
+            "audio_chunk_index": chunk_index,
+        }
 
     def extract(self, chunks: Sequence[NDArray[np.float32]], width: int) -> tuple[Tensor, Tensor]:
         extractor = self.extractor

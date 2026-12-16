@@ -46,6 +46,25 @@ The default `transcript_mode="verbatim"` retains fillers and repetitions. Use `"
 
 Long recordings are split automatically near quiet points. The client keeps only a limited number of chunks ready for inference, returns one result per input file, and reports timestamps on the original recording's timeline.
 
+## Use multiple GPUs
+
+Set `devices` on the client to select CUDA device indices as seen by the process. For example, `devices=[1]` selects one GPU and `devices=[0, 1]` distributes audio chunk batches across two GPUs. Omitting `devices` uses the current CUDA device. Each GPU holds its own copy of the model and builds its own TensorRT plans. `batch_size` is the decoder batch size per GPU. Results follow input file order.
+
+Run multi-GPU calls inside the entry-point guard because CUDA workers start in separate Python processes. The context manager stops the workers when the client is finished.
+
+```python
+from cohere import CohereTranscribe2Client
+
+if __name__ == "__main__":
+    with CohereTranscribe2Client(devices=[0, 1]) as client:
+        results = client.audio.transcriptions.create_batch(
+            model="cohere-transcribe-2.0-NVFP4",
+            files=["first.wav", "second.wav"],
+            batch_size=1,
+        )
+        print([result.text for result in results])
+```
+
 ## Word timestamps
 
 ```python

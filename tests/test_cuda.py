@@ -233,3 +233,37 @@ def test_long_audio_batches_keep_timestamps_and_teacher_tokens() -> None:
     forced = api.align(model=model, file=buffer.getvalue(), language="en", text=long.text, timestamp_resolution=80)
     assert forced.text == long.text and forced.chunks and forced.alignment_error is None
     assert forced.chunks[-1].timestamp[1] > long_chunks[-1].start_sample / 16000
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="Two NVIDIA CUDA devices required")
+def test_multi_gpu_results_keep_file_order_and_token_scores() -> None:
+    model = "cohere-transcribe-2.0-nano"
+    audio = [
+        Path(
+            hf_hub_download(
+                "CohereLabs/" + model,
+                "tests/audio/" + name,
+                revision=REVISIONS[model],
+                token=hub_token(),
+            )
+        ).read_bytes()
+        for name in ("en_us-1671__row_000110.wav", "en_us-1852__row_000300.wav")
+    ]
+    files = [audio[1], audio[0], audio[1]]
+    current_device = torch.cuda.current_device()
+    with cohere.CohereTranscribe2Client(devices=[1]) as single:
+        expected = single.audio.transcriptions.create_batch(model=model, files=files, language="en", batch_size=1)
+        engine = single._client_wrapper.engine
+        assert engine is not None and engine.device == torch.device("cuda:1")
+        assert torch.cuda.current_device() == current_device
+        del engine
+    with cohere.CohereTranscribe2Client(devices=[1, 0]) as multi:
+        api = multi.audio.transcriptions
+        actual = api.create_batch(model=model, files=files, language="en", batch_size=1, timestamp_resolution=80, token_logprobs=8)
+        aligned = api.align_batch(model=model, files=files, language="en", texts=[result.text for result in expected], timestamp_resolution=80)
+    assert expected[0].text != expected[1].text
+    assert [result.text for result in actual] == [result.text for result in expected]
+    for result, forced in zip(actual, aligned, strict=True):
+        assert result.chunks and forced.chunks and result.alignment_error is None and forced.alignment_error is None
+        assert result.token_logprobs is not None
+        assert result.token_logprobs.chunks[0].token_ids.device.type == "cpu"

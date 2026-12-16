@@ -84,3 +84,17 @@ def test_language_count_and_beam_temperature() -> None:
         api.create_batch(model="m", files=[b"audio"], batch_size=2, num_beams=3)
     with pytest.raises(ValueError, match="temperature=0"):
         api.create(model="m", file=b"audio", num_beams=2, temperature=0.5)
+
+
+@pytest.mark.parametrize("devices", [[], [0, 0], [-1], [True]])
+def test_invalid_cuda_device_selections(devices: list[int]) -> None:
+    with pytest.raises(ValueError, match="devices"):
+        cohere.CohereTranscribe2Client(devices=devices)
+
+
+def test_closed_client_rejects_new_requests() -> None:
+    with cohere.CohereTranscribe2Client(devices=[0, 1]) as client:
+        api = client.audio.transcriptions
+    client.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        api.create(model="cohere-transcribe-2.0", file=b"audio")
