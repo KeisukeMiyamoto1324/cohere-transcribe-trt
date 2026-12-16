@@ -188,3 +188,10 @@ Use `--devices` to measure waveform-to-text time and CER through the same batchi
 python -m benchmarks.run cohere-transcribe-2.0-NVFP4 tensorrt --batch-size 64 --devices 0
 python -m benchmarks.run cohere-transcribe-2.0-NVFP4 tensorrt --batch-size 64 --devices 0 1
 ```
+
+Add `--continuous` to process all selected languages in one request. Each batch retains its language and original grouping. The benchmark writes one combined timing and per-language CER counts under the `continuous/` subdirectory.
+
+```bash
+python -m benchmarks.run cohere-transcribe-2.0-NVFP4 tensorrt --batch-size 64 --devices 0 --continuous
+python -m benchmarks.run cohere-transcribe-2.0-NVFP4 tensorrt --batch-size 64 --devices 0 1 --continuous
+```
