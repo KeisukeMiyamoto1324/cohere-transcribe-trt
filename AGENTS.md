@@ -1,3 +1,5 @@
+## Purpose
+Creating inference engine for cohere transcribe 2 and transcribe 2 nano. This inference engine is specialize for CUDA and optimized for speed.
 
 ## Coding Style
 - For Python, comments may be written for each processing block (NOT line by line) in the following format:
