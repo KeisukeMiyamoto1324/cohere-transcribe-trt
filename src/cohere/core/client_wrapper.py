@@ -8,7 +8,7 @@ from typing import Literal
 
 import torch
 
-from ..audio.input import prefetch_audio
+from ..audio.input import AudioInput, prefetch_audio
 from ..audio.transcriptions.types import AudioTranscriptionsCreateResponse, TokenLogprobsOption
 from ..backend.batching import BatchOptions, RunBatches, infer_batches, run_local_batches
 from ..backend.features import AudioFeatures, CudaFeatures
@@ -16,7 +16,6 @@ from ..backend.models import NVFP4_REVISIONS, model_name, processor, snapshot
 from ..backend.network import DEFAULT_BATCH_SIZE
 from ..backend.parallel import DevicePool
 from ..backend.runtime import Transcriber
-from .file import File
 
 Language = str | None
 TranscriptMode = Literal["verbatim", "clean"]
@@ -96,7 +95,7 @@ class SyncClientWrapper:
         self,
         model: str,
         language: Language | Sequence[Language],
-        files: Sequence[File],
+        files: Sequence[AudioInput],
         temperature: float | None,
         transcript_mode: TranscriptMode | Sequence[TranscriptMode],
         timestamp_resolution: TimestampResolution | None,
@@ -118,7 +117,7 @@ class SyncClientWrapper:
         self,
         model: str,
         language: Language | Sequence[Language],
-        files: Sequence[File],
+        files: Sequence[AudioInput],
         texts: Sequence[str],
         timestamp_resolution: TimestampResolution,
     ) -> list["AudioTranscriptionsCreateResponse"]:
@@ -132,7 +131,7 @@ class SyncClientWrapper:
         self,
         model: str,
         language: Language | Sequence[Language],
-        files: Sequence[File],
+        files: Sequence[AudioInput],
         temperature: float,
         transcript_mode: TranscriptMode | Sequence[TranscriptMode],
         timestamp_resolution: TimestampResolution | None,

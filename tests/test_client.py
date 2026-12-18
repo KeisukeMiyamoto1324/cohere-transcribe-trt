@@ -6,7 +6,7 @@ import pytest
 import soundfile as sf
 
 import cohere
-from cohere.audio.input import read_audio
+from cohere.audio.input import PCM, prefetch_audio, read_audio
 from cohere.audio.transcriptions.types import AudioTranscriptionsCreateResponse
 from cohere.audio.transcriptions.types.audio_transcriptions_create_response import WordTimestamp
 from cohere.core.client_wrapper import SyncClientWrapper
@@ -63,6 +63,62 @@ def test_stereo_resampling() -> None:
     for file in [data, BytesIO(data), ("a.wav", data, "audio/wav")]:
         wave = read_audio(file, 16000)
         np.testing.assert_allclose(wave, np.zeros(1600), atol=1e-6)
+
+
+def test_array_transcription_and_alignment_use_memory() -> None:
+    api = cohere.CohereTranscribe2Client().audio.transcriptions
+    waveform = (16000 * np.sin(np.arange(1200) * 0.1)).astype(np.int16)
+    stereo = np.stack((waveform, waveform // 2), axis=1)
+    buffer = BytesIO()
+    sf.write(buffer, stereo, 24000, format="WAV", subtype="PCM_16")
+    expected = read_audio(buffer.getvalue(), 16000)
+    response = AudioTranscriptionsCreateResponse(text="hello")
+
+    with (
+        patch.object(SyncClientWrapper, "transcribe", return_value=[response]) as transcribe,
+        patch.object(SyncClientWrapper, "align", return_value=[response]) as align,
+        patch.object(sf, "read", side_effect=AssertionError("Unexpected file decoding")),
+    ):
+        assert api.create(model="m", audio=stereo, sample_rate=24000) is response
+        assert api.align(model="m", audio=stereo, sample_rate=24000, text="hello") is response
+        for call in (transcribe.call_args, align.call_args):
+            (source,) = call.kwargs["files"]
+            assert isinstance(source, PCM) and source.samples is stereo
+            np.testing.assert_array_equal(read_audio(source, 16000), expected)
+
+
+def test_audio_batches_mix_arrays_and_files_in_order() -> None:
+    api = cohere.CohereTranscribe2Client().audio.transcriptions
+    samples = np.full(800, 0.25, dtype=np.float32)
+    buffer = BytesIO()
+    sf.write(buffer, -samples, 16000, format="WAV", subtype="FLOAT")
+    audios = [samples, buffer.getvalue()]
+    responses = [AudioTranscriptionsCreateResponse(text=text) for text in ("first", "second")]
+    with (
+        patch.object(SyncClientWrapper, "transcribe", return_value=responses) as transcribe,
+        patch.object(SyncClientWrapper, "align", return_value=responses) as align,
+        patch.object(sf, "read", wraps=sf.read) as decode,
+    ):
+        assert api.create_batch(model="m", audios=audios, sample_rate=16000) == responses
+        assert api.align_batch(model="m", audios=audios, sample_rate=16000, texts=["first", "second"]) == responses
+        for call in (transcribe.call_args, align.call_args):
+            first, second = prefetch_audio(call.kwargs["files"], 16000)
+            assert first is samples
+            np.testing.assert_array_equal(second, -samples)
+        assert decode.call_count == 2
+
+
+def test_audio_input_selection_is_validated() -> None:
+    api = cohere.CohereTranscribe2Client().audio.transcriptions
+    waveform = np.ones(800, dtype=np.float32)
+    with pytest.raises(ValueError, match="sample_rate"):
+        api.create(model="m", audio=waveform)
+    with pytest.raises(ValueError, match="sample_rate"):
+        api.align(model="m", audio=waveform, sample_rate=0, text="hello")
+    with pytest.raises(ValueError, match="exactly one"):
+        api.create(model="m", file="speech.wav", audio=waveform, sample_rate=16000)
+    with pytest.raises(ValueError, match="exactly one"):
+        api.align_batch(model="m", texts=["hello"])
 
 
 def test_alignment_response() -> None:

@@ -94,6 +94,8 @@ def test_transcription(model: str, monkeypatch: pytest.MonkeyPatch) -> None:
     for response, reference in zip(batch, expected, strict=True):
         assert reference and response.text
         assert Levenshtein.normalized_distance(normalize(response.text), normalize(reference)) < 0.05
+    mixed = api.create_batch(model=model, language="en", audios=[waves[0], audio[1]], sample_rate=16000, temperature=0)
+    assert [response.text for response in mixed] == [response.text for response in batch]
     engine = client._client_wrapper.engine
     assert engine is not None and engine.alignment is None
     encoder = engine.encoder
@@ -106,7 +108,7 @@ def test_transcription(model: str, monkeypatch: pytest.MonkeyPatch) -> None:
         first = response.chunks[0]
         assert first.text == reference["chunks"][0]["text"]
         assert first.timestamp == pytest.approx(reference["chunks"][0]["timestamp"], abs=0.08)
-    coarse = api.align_batch(model=model, files=audio, texts=expected, language=["en", "en"], timestamp_resolution=80)
+    coarse = api.align_batch(model=model, audios=waves, sample_rate=16000, texts=expected, language=["en", "en"], timestamp_resolution=80)
     assert all(result.chunks and result.alignment_error is None for result in coarse)
     beam_batch = api.create_batch(model=model, files=audio, language=["en", "en"], num_beams=3)
     for response, reference in zip(beam_batch, beam_texts, strict=True):

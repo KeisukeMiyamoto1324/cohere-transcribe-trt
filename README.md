@@ -46,6 +46,20 @@ The default `transcript_mode="verbatim"` retains fillers and repetitions. Use `"
 
 Long recordings are split automatically near quiet points. The client keeps only a limited number of chunks ready for inference, returns one result per input file, and reports timestamps on the original recording's timeline.
 
+## Transcribe in-memory audio
+
+```python
+api = client.audio.transcriptions
+result = api.create(model="cohere-transcribe-2.0-nano", audio=waveform, sample_rate=48000)
+results = api.create_batch(
+    model="cohere-transcribe-2.0-nano",
+    audios=[waveform, "second.wav"],
+    sample_rate=48000,
+)
+```
+
+Pass normalized floating-point or `int16` PCM arrays shaped `(samples,)` or `(samples, channels)`. The client averages channels and resamples the waveform to the model's input rate as needed. In a mixed batch, `sample_rate` applies to arrays and each file supplies its own rate. Use the same `audio` and `audios` arguments with `align` and `align_batch`.
+
 ## Use multiple GPUs
 
 Set `devices` on the client to select CUDA device indices as seen by the process. For example, `devices=[1]` selects one GPU and `devices=[0, 1]` distributes audio chunk batches across two GPUs. Omitting `devices` uses the current CUDA device. Each GPU holds its own copy of the model and builds its own TensorRT plans. `batch_size` is the decoder batch size per GPU. Results follow input file order.
