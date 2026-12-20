@@ -95,7 +95,7 @@ for word in result.chunks or []:
     print(word.text, word.timestamp)
 ```
 
-Choose a timestamp resolution of 10 or 80 milliseconds. Japanese and Chinese timestamps are per token.
+Choose a timestamp resolution of 10 or 80 milliseconds. Japanese and Chinese timestamps are per token or reconstructed character. Standalone punctuation is attached to neighboring timestamped text.
 
 ## Align an existing transcript
 

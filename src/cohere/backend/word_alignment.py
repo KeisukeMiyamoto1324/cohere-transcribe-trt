@@ -1,6 +1,7 @@
+import re
 import unicodedata
 from dataclasses import dataclass
-from itertools import accumulate
+from itertools import accumulate, groupby
 from typing import Any
 
 import numpy as np
@@ -22,6 +23,7 @@ from .word_boundaries import place_boundaries
 Span = tuple[int, int]
 Words = list[tuple[str, list[int]]]
 Alignment = tuple[list[tuple[str, float, float]], list[dict[str, Any]], str | None]
+BYTE_TOKEN = re.compile(r"<0x[0-9A-Fa-f]{2}>")
 
 
 @dataclass
@@ -43,18 +45,57 @@ class ChunkAlignmentScores:
     boundaries: Tensor | None
 
 
+def _split_alignment_words(proc: Any, text: str, no_space: bool) -> list[str]:
+    if not no_space:
+        return proc._split_words(text, False)
+
+    tokenizer = proc.tokenizer
+    words = []
+    # ---------------------------------------------------------
+    # Decode consecutive byte tokens together to recover UTF-8 characters.
+    # ---------------------------------------------------------
+    for byte_run, tokens in groupby(tokenizer.tokenize(text), lambda token: BYTE_TOKEN.fullmatch(token) is not None):
+        if byte_run:
+            words.extend(tokenizer.convert_tokens_to_string(list(tokens)))
+        else:
+            words.extend(tokenizer.convert_tokens_to_string([token]) for token in tokens)
+    return words
+
+
+def _attach_punctuation(entries: Words) -> Words:
+    words: Words = []
+    prefix = ""
+    for word, labels in entries:
+        punctuation = word.strip()
+        if punctuation and all(unicodedata.category(char).startswith("P") for char in punctuation):
+            for char in punctuation:
+                if not words or prefix or unicodedata.category(char) in ("Ps", "Pi"):
+                    prefix += char
+                else:
+                    previous, previous_labels = words[-1]
+                    words[-1] = (previous + char, previous_labels)
+            continue
+        if labels:
+            words.append((prefix + word, labels))
+            prefix = ""
+    if prefix and words:
+        word, labels = words[-1]
+        words[-1] = (word + prefix, labels)
+    return words
+
+
 def make_targets(proc: Any, texts: list[str], languages: list[str | None]) -> list[Targets]:
     tokenizer = proc.alignment_tokenizer
     blank = tokenizer.convert_tokens_to_ids(proc.word_start_token)
     words = [
-        proc._split_words(text, language in _NO_SPACE_LANGS or (language is None and _is_chinese_or_japanese_script(text)))
+        _split_alignment_words(proc, text, language in _NO_SPACE_LANGS or (language is None and _is_chinese_or_japanese_script(text)))
         for text, language in zip(texts, languages, strict=True)
     ]
     normalized = [unicodedata.normalize("NFKC", word).casefold() for row in words for word in row]
     encodings = iter(tokenizer.backend_tokenizer.encode_batch_fast(normalized, add_special_tokens=False))
     targets = []
     for row in words:
-        entries = [(word, [label for label in next(encodings).ids if label != blank]) for word in row]
+        entries = _attach_punctuation([(word, [label for label in next(encodings).ids if label != blank]) for word in row])
         labels = [label for _, ids in entries for label in ids]
         columns = sorted(set(labels)) + [blank]
         indexes = {label: index for index, label in enumerate(columns)}
